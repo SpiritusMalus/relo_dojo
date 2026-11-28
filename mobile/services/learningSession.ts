@@ -117,8 +117,8 @@ export function recoverLearningSessions(scope: AccountScope): Promise<LearningSe
   return task;
 }
 
-/** One tracker belongs to one presented lesson and one account epoch. Replacing/prefetching a
- * card reuses its ordinal; only an actual graded answer advances it. */
+/** One tracker belongs to one presented lesson and one account epoch. Only a grade advances the
+ * current ordinal. Preparation may issue the following ordinal while the current item is open. */
 export function createLearningSessionTracker(scope: AccountScope, signedIn: boolean) {
   const pending: Pending = { clientId: clientId(), createdAt: Date.now() };
   let session: LearningSession | null = null;
@@ -131,9 +131,10 @@ export function createLearningSessionTracker(scope: AccountScope, signedIn: bool
   const bindings = new Map<string, number>();
   const graded = new Set<number>();
   const owns = () => !disposed && signedIn && validOwner(scope);
-  const assertActive = () => {
+  const assertActive = (signal?: AbortSignal) => {
     if (disposed) throw new ApiError("The lesson is closed.", 409, "queue_disposed");
     if (!isCurrentAccountScope(scope)) throw new ApiError("The signed-in account changed.", 409, "session_changed");
+    if (signal?.aborted) throw new ApiError("Request cancelled.", 409, "request_aborted");
   };
 
   function releaseOpenSession(id: string): Promise<void> {
@@ -172,32 +173,56 @@ export function createLearningSessionTracker(scope: AccountScope, signedIn: bool
     return started;
   }
 
+  async function fetchAt(
+    params: FetchParams,
+    binding: { session: LearningSession; ordinal: number } | null,
+    signal?: AbortSignal,
+    speculative = false,
+  ): Promise<Exercise> {
+    assertActive(signal);
+    const fetchCard = (payload: Parameters<typeof getExercise>[0]) =>
+      signal ? getExercise(payload, signal) : getExercise(payload);
+    let exercise: Exercise;
+    try {
+      exercise = await fetchCard(binding ? {
+        ...params, learning_session_id: binding.session.id, learning_item: binding.ordinal,
+      } : params);
+    } catch (error) {
+      assertActive(signal);
+      if (!binding || !(error instanceof ApiError) || error.status !== 410 || error.code !== "learning_session_expired") throw error;
+      // An expired session cannot earn a receipt. Finish the lesson with ordinary exercises.
+      eligible = false;
+      await forgetPending(scope, pending.clientId);
+      assertActive(signal);
+      const fallback = await fetchCard(params);
+      assertActive(signal);
+      return fallback;
+    }
+    assertActive(signal);
+    // The server may return an ordinary card when durable practice is disabled. A speculative
+    // response can be discarded, so only a foreground fetch may disable receipt eligibility here.
+    if (binding && exercise.token && (exercise.learning_bound ?? !!exercise.review_token)) {
+      bindings.set(exercise.token, binding.ordinal);
+    } else if (binding && !speculative) {
+      eligible = false;
+    }
+    return exercise;
+  }
+
   return {
     async fetch(params: FetchParams, signal?: AbortSignal): Promise<Exercise> {
-      assertActive();
+      assertActive(signal);
       const current = await start();
-      assertActive();
-      const ordinal = graded.size;
-      const bound = current && ordinal < current.item_count;
-      let exercise: Exercise;
-      try {
-        const payload = bound ? { ...params, learning_session_id: current.id, learning_item: ordinal } : params;
-        exercise = signal ? await getExercise(payload, signal) : await getExercise(payload);
-      } catch (error) {
-        if (!bound || !(error instanceof ApiError) || error.status !== 410 || error.code !== "learning_session_expired") throw error;
-        // A long pause may outlive receipt eligibility. Keep the lesson usable with ordinary
-        // exercises, but never attach a replacement session halfway through the same ten items.
-        eligible = false;
-        await forgetPending(scope, pending.clientId);
-        assertActive();
-        exercise = signal ? await getExercise(params, signal) : await getExercise(params);
-      }
-      assertActive();
-      // Flag-off /exercise intentionally serves the ordinary card. A bound issuance always
-      // includes the independent review token; never count a degraded ordinary card as proof.
-      if (bound && exercise.token && (exercise.learning_bound ?? !!exercise.review_token)) bindings.set(exercise.token, ordinal);
-      else if (bound) eligible = false;
-      return exercise;
+      return fetchAt(params, current && graded.size < current.item_count
+        ? { session: current, ordinal: graded.size } : null, signal);
+    },
+    fetchFollowing(previous: Exercise, params: FetchParams, signal?: AbortSignal): Promise<Exercise> {
+      const current = owns() && eligible ? session : null;
+      const previousOrdinal = previous.token ? bindings.get(previous.token) : undefined;
+      // Derive this from the predecessor even if its grade lands before submission or retry.
+      const binding = current && previousOrdinal !== undefined && previousOrdinal + 1 < current.item_count
+        ? { session: current, ordinal: previousOrdinal + 1 } : null;
+      return fetchAt(params, binding, signal, true);
     },
     recordGraded(exercise: Exercise): void {
       if (!owns() || !exercise.token) return;

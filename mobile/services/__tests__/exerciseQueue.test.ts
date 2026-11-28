@@ -182,6 +182,28 @@ describe("createExerciseQueue", () => {
 });
 
 describe("adaptive revision boundaries", () => {
+  it("retries a specific prepared request with the same parameters and fetcher", async () => {
+    jest.useFakeTimers();
+    const fetch = jest.fn(async () => fakeExercise(3));
+    const preparedFetch = jest.fn()
+      .mockRejectedValueOnce(new Error("background error"))
+      .mockResolvedValueOnce(fakeExercise(2));
+    const q = createExerciseQueue({
+      selectParams: () => PARAMS, fetch, size: 1, prefetchOnServe: false, retryDelayMs: 10,
+    });
+    const params = { ...PARAMS, practice_index: 2 };
+    try {
+      q.prefetch({ params, fetch: preparedFetch });
+      await jest.advanceTimersByTimeAsync(10);
+      expect(preparedFetch.mock.calls.map(([received]) => received)).toEqual([params, params]);
+      expect(await q.next()).toEqual(fakeExercise(2));
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      q.dispose();
+      jest.useRealTimers();
+    }
+  });
+
   it("drops a scheduled prefetch retry when the on-demand request supplies that card", async () => {
     jest.useFakeTimers();
     const fetch = jest.fn()

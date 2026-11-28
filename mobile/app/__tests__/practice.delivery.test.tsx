@@ -10,6 +10,7 @@ import { ThemeProvider } from "../../theme/theme";
 import PracticeScreen from "../practice";
 
 const mockFetch = jest.fn<Promise<Exercise>, [FetchParams, AbortSignal?]>();
+const mockFollowing = jest.fn<void, [Exercise, FetchParams, AbortSignal?]>();
 const mockRecordGraded = jest.fn();
 const mockLoadMistakes = jest.fn<Promise<Mistake[]>, []>();
 const mockCheck = jest.fn();
@@ -34,7 +35,9 @@ jest.mock("../../store/progress", () => ({
 }));
 jest.mock("../../store/adaptive", () => ({
   ...jest.requireActual("../../store/adaptive"),
-  selectNext: (_progress: Progress, topic: string) => ({ topic, cefr: "A2", type: "build-the-sentence" }),
+  selectNext: (progress: Progress, topic: string) => ({
+    topic, cefr: progress.skill[topic] === 2.25 ? "B1" : "A2", type: "build-the-sentence",
+  }),
 }));
 jest.mock("../../store/mistakes", () => ({
   ...jest.requireActual("../../store/mistakes"),
@@ -44,7 +47,12 @@ jest.mock("../../store/mistakes", () => ({
 }));
 jest.mock("../../services/learningSession", () => ({
   createLearningSessionTracker: () => ({
-    fetch: mockFetch, recordGraded: mockRecordGraded, dispose: jest.fn(),
+    fetch: mockFetch,
+    fetchFollowing: (previous: Exercise, params: FetchParams, signal?: AbortSignal) => {
+      mockFollowing(previous, params, signal);
+      return mockFetch(params, signal);
+    },
+    recordGraded: mockRecordGraded, dispose: jest.fn(),
   }),
 }));
 jest.mock("../../services/analytics", () => ({ track: jest.fn(), trackExerciseAnswered: jest.fn() }));
@@ -106,24 +114,27 @@ async function answer() {
   await act(async () => { await button("action.check").props.onPress(); });
 }
 
-it("opens with an easy card and reuses a single prepared next request after the grade", async () => {
+it("prepares one next card before any answer and reuses it across grading and repeated Next", async () => {
+  let resolveNext!: (exercise: Exercise) => void;
+  mockFetch.mockImplementationOnce(async (params) => card(params, 1));
+  mockFetch.mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve; }));
   await render();
-  expect(mockFetch).toHaveBeenCalledTimes(1);
+  expect(mockFetch).toHaveBeenCalledTimes(2);
   expect(mockFetch.mock.calls[0][0]).toMatchObject({ topic: "word order", level: "A2", type: "multiple-choice", practice_start: true });
   const missed = mockCard.exercise;
+  const next = mockFetch.mock.calls[1][0];
+  expect(mockFollowing.mock.calls[0][0]).toEqual(missed);
+  expect(mockCheck).not.toHaveBeenCalled();
+  expect(next).toMatchObject({ type: "build-the-sentence", practice_index: 1, mistakes: [] });
+  expect(next).toHaveProperty("practice_start", false);
   mockLoadMistakes.mockResolvedValue([{ id: "miss", exercise: missed, topic: missed.topic, missedAt: "", misses: 1 }]);
   mockCheck.mockImplementationOnce(async () => {
     mockProgress = { ...mockProgress, topics: { "word order": { attempts: 1, correct: 0 } } };
     return { correct: false, progressAfter: mockProgress };
   });
-  let resolveNext!: (exercise: Exercise) => void;
-  mockFetch.mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve; }));
   await answer();
   expect(mockRecordGraded).toHaveBeenCalledWith(missed);
-  expect(mockRecordGraded.mock.invocationCallOrder[0]).toBeLessThan(mockFetch.mock.invocationCallOrder[1]);
-  const next = mockFetch.mock.calls[1][0];
-  expect(next).toMatchObject({ type: "build-the-sentence", practice_index: 1, mistakes: [missed.text] });
-  expect(next).toHaveProperty("practice_start", false);
+  expect(mockRecordGraded.mock.invocationCallOrder[0]).toBeGreaterThan(mockFetch.mock.invocationCallOrder[1]);
   expect(mockCard.exercise).toEqual(missed);
 
   const advance = button("action.next").props.onPress;
@@ -131,15 +142,17 @@ it("opens with an easy card and reuses a single prepared next request after the 
   expect(mockFetch).toHaveBeenCalledTimes(2);
   await act(async () => { resolveNext(card(next, 2)); });
   expect(mockCard.exercise.text).toBe("Card 2");
+  expect(mockFetch).toHaveBeenCalledTimes(3);
+  expect(mockFetch.mock.calls[2][0]).toMatchObject({ practice_index: 2, mistakes: [missed.text] });
 });
 
 it("respects opted-out card formats at start and cancels an old topic's pending preparation", async () => {
   mockProgress = { ...DEFAULT_PROGRESS, steering: { ...DEFAULT_PROGRESS.steering, formatPrefs: { "multiple-choice": false } } };
+  let resolveOld!: (exercise: Exercise) => void;
+  mockFetch.mockImplementationOnce(async (params) => card(params, 1));
+  mockFetch.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
   await render();
   expect(mockFetch.mock.calls[0][0]).toMatchObject({ type: "build-the-sentence", practice_start: true });
-  let resolveOld!: (exercise: Exercise) => void;
-  mockFetch.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
-  await answer();
   const [old, signal] = mockFetch.mock.calls[1];
   mockTopic = "articles";
   await act(async () => { screen?.update(tree()); });
@@ -147,6 +160,34 @@ it("respects opted-out card formats at start and cancels an old topic's pending 
   expect(mockCard.exercise.topic).toBe("articles");
   await act(async () => { resolveOld(card(old, 2)); });
   expect(mockCard.exercise.topic).toBe("articles");
+});
+
+it("drops the prepared card if grading changes the selected level", async () => {
+  mockFetch.mockImplementationOnce(async (params) => card(params, 1));
+  mockFetch.mockImplementationOnce(() => new Promise(() => {}));
+  await render();
+  const [, signal] = mockFetch.mock.calls[1];
+  mockCheck.mockImplementationOnce(async () => {
+    mockProgress = { ...mockProgress, skill: { "word order": 2.25 } };
+    return { correct: true, progressAfter: mockProgress };
+  });
+  await answer();
+  expect(signal?.aborted).toBe(true);
+  expect(mockFetch.mock.calls[2][0].level).toBe("B1");
+  await act(async () => { button("action.next").props.onPress(); });
+  expect(mockCard.exercise.level).toBe("B1");
+});
+
+it("skips the current slot without using the prepared following card", async () => {
+  mockFetch.mockImplementationOnce(async (params) => card(params, 1));
+  mockFetch.mockImplementationOnce(() => new Promise(() => {}));
+  await render();
+  const [, signal] = mockFetch.mock.calls[1];
+  await act(async () => { mockCard.onSkip?.(); });
+  expect(signal?.aborted).toBe(true);
+  expect(mockRecordGraded).not.toHaveBeenCalled();
+  expect(mockCard.exercise.text).toBe("Card 3");
+  expect(mockFollowing.mock.calls.map(([previous]) => previous.text)).toEqual(["Card 1", "Card 3"]);
 });
 
 it("does not prepare any extra card after the last grade", async () => {
