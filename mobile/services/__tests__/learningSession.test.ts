@@ -58,6 +58,66 @@ test("swerve and abandoned cards reuse an ordinal; duplicate grading cannot skip
   expect(jest.mocked(request).mock.calls.some(([path]) => path.endsWith("/complete"))).toBe(false);
 });
 
+test("prepares the following bound item while its predecessor is open and retries that same ordinal", async () => {
+  const tracker = createLearningSessionTracker(captureAccountScope(), true);
+  const first = await tracker.fetch(params);
+  await tracker.fetchFollowing(first, params);
+  expect(jest.mocked(getExercise).mock.calls.map(([p]) => p?.learning_item)).toEqual([0, 1]);
+
+  tracker.recordGraded(first);
+  const second = await tracker.fetchFollowing(first, params);
+  tracker.recordGraded(second);
+  await tracker.fetch(params);
+  expect(jest.mocked(getExercise).mock.calls.map(([p]) => p?.learning_item)).toEqual([0, 1, 1, 2]);
+});
+
+test("a prepared successor does not advance the ordinal of a skipped item", async () => {
+  const tracker = createLearningSessionTracker(captureAccountScope(), true);
+  const skipped = await tracker.fetch(params);
+  await tracker.fetchFollowing(skipped, params);
+  const replacement = await tracker.fetch(params);
+  tracker.recordGraded(replacement);
+  await tracker.fetchFollowing(replacement, params);
+  expect(jest.mocked(getExercise).mock.calls.map(([p]) => p?.learning_item)).toEqual([0, 1, 0, 1]);
+});
+
+test("lookahead past the final bound item cannot issue an out-of-range ordinal", async () => {
+  const tracker = createLearningSessionTracker(captureAccountScope(), true);
+  for (let n = 0; n < 9; n++) tracker.recordGraded(await tracker.fetch(params));
+  const final = await tracker.fetch(params);
+  const ordinary = await tracker.fetchFollowing(final, params);
+  expect(jest.mocked(getExercise).mock.calls[10][0]).toEqual(params);
+  tracker.recordGraded(ordinary);
+  expect(await tracker.complete()).toBeNull();
+  tracker.recordGraded(final);
+  expect((await tracker.complete())?.session.completed).toBe(true);
+});
+
+test("a cancelled following request cannot disable receipt eligibility or retry after a late expiry", async () => {
+  const tracker = createLearningSessionTracker(captureAccountScope(), true);
+  const first = await tracker.fetch(params);
+  const controller = new AbortController();
+  const releaseResponse = deferred<void>();
+  jest.mocked(getExercise).mockImplementationOnce(async () => {
+    await releaseResponse.promise;
+    throw new ApiError("Expired", 410, "learning_session_expired");
+  });
+  const following = tracker.fetchFollowing(first, params, controller.signal);
+  controller.abort();
+  releaseResponse.resolve();
+  await expect(following).rejects.toMatchObject({ code: "request_aborted" });
+  expect(getExercise).toHaveBeenCalledTimes(2);
+  expect(tracker.hasBoundSession()).toBe(true);
+});
+
+test("a flag-off response to an unused following request keeps the lesson eligible", async () => {
+  const tracker = createLearningSessionTracker(captureAccountScope(), true);
+  const first = await tracker.fetch(params);
+  jest.mocked(getExercise).mockResolvedValueOnce({ token: "ordinary", learning_bound: false } as Exercise);
+  await tracker.fetchFollowing(first, params);
+  expect(tracker.hasBoundSession()).toBe(true);
+});
+
 test("nine graded items and arbitrary unbound exercises cannot earn a day", async () => {
   const tracker = createLearningSessionTracker(captureAccountScope(), true);
   for (let n = 0; n < 9; n++) tracker.recordGraded(await tracker.fetch(params));
@@ -79,9 +139,10 @@ test("guest practice never calls dojo or writes a recovery descriptor", async ()
   setAuthToken(null);
   const tracker = createLearningSessionTracker(captureAccountScope(), false);
   const exercise = await tracker.fetch(params);
+  await tracker.fetchFollowing(exercise, params);
   tracker.recordGraded(exercise);
   expect(request).not.toHaveBeenCalled();
-  expect(getExercise).toHaveBeenCalledWith(params);
+  expect(jest.mocked(getExercise).mock.calls.map(([p]) => p)).toEqual([params, params]);
   expect(await tracker.complete()).toBeNull();
   expect(await AsyncStorage.getAllKeys()).toEqual([]);
 });
@@ -189,5 +250,19 @@ test("leaving during session startup cannot launch paid exercise generation late
   tracker.dispose();
   start.resolve(server);
   await expect(old).rejects.toMatchObject({ code: "queue_disposed" });
+  expect(getExercise).not.toHaveBeenCalled();
+});
+
+test("aborting a fetch during session startup cannot launch stale exercise generation later", async () => {
+  const start = deferred<LearningSession>();
+  jest.mocked(request).mockImplementationOnce(() => start.promise as Promise<any>);
+  const tracker = createLearningSessionTracker(captureAccountScope(), true);
+  const controller = new AbortController();
+  const old = tracker.fetch(params, controller.signal);
+  for (let i = 0; i < 30 && !jest.mocked(request).mock.calls.length; i++) await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(1);
+  controller.abort();
+  start.resolve(server);
+  await expect(old).rejects.toMatchObject({ code: "request_aborted" });
   expect(getExercise).not.toHaveBeenCalled();
 });

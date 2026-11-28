@@ -1,25 +1,27 @@
-// Exercises are selected from the current learner snapshot. Practice prefetches during feedback,
-// after recording the answer; fixed-spec exams may keep prefetch-on-serve. A model revision change
+// Exercises are selected from the current learner snapshot. Practice can prepare a specific next
+// request while the current card is open; fixed-spec exams can prefetch on serve. A model revision change
 // invalidates both buffered cards and in-flight results, including an on-demand cold fetch.
 import { ApiError, getExercise, type Exercise } from "./api";
 import { captureAccountScope, isCurrentAccountScope, subscribeAccountScope } from "../store/accountScope";
 
 export type FetchParams = { topic: string; level: string; type: string; context: string; mistakes?: string[]; practice_index?: number; practice_start?: boolean; assessment?: boolean };
+type FetchCard = (params: FetchParams, signal?: AbortSignal) => Promise<Exercise>;
+export type PrefetchRequest = { params: FetchParams; fetch: FetchCard };
 
 export type QueueDeps = {
   selectParams: () => FetchParams;
-  fetch?: (params: FetchParams, signal?: AbortSignal) => Promise<Exercise>;
+  fetch?: FetchCard;
   size?: number;
   retryDelayMs?: number;
   /** Learner-model revision (e.g. total recorded answers). An older card must never cross it. */
   revision?: () => number | string;
-  /** Practice sets false and calls prefetch only AFTER recording the current answer. */
+  /** Disable automatic refilling when the caller supplies its own preparation. */
   prefetchOnServe?: boolean;
 };
 
 export type ExerciseQueue = {
   next: () => Promise<Exercise>;
-  prefetch: () => void;
+  prefetch: (request?: PrefetchRequest) => void;
   clear: () => void;
   /** Permanently end this queue on screen unmount; unlike adaptive clear(), it cannot be reused. */
   dispose: () => void;
@@ -92,13 +94,13 @@ export function createExerciseQueue(deps: QueueDeps): ExerciseQueue {
     revision = deps.revision?.();
   }
 
-  async function fetchOwned(params: FetchParams): Promise<Exercise> {
+  async function fetchOwned(params: FetchParams, fetch = fetchFn): Promise<Exercise> {
     assertScope();
     const controller = new AbortController();
     controllers.add(controller);
     try {
       const exercise = await Promise.race([
-        fetchFn(params, controller.signal),
+        fetch(params, controller.signal),
         lifetimeEnded.then(() => { throw terminalError; }),
       ]);
       assertScope();
@@ -125,12 +127,12 @@ export function createExerciseQueue(deps: QueueDeps): ExerciseQueue {
     return myGen === gen;
   }
 
-  function prefetchOne(retriesLeft = 1): void {
+  function prefetchOne(retriesLeft = 1, prepared?: PrefetchRequest): void {
     const myGen = gen;
-    const params = deps.selectParams();
+    const params = prepared?.params ?? deps.selectParams();
     inFlight++;
     let request: Promise<Exercise>;
-    try { request = fetchOwned(params); } catch (error) { request = Promise.reject(error); }
+    try { request = fetchOwned(params, prepared?.fetch); } catch (error) { request = Promise.reject(error); }
     void request
       .then((ex) => {
         if (current(myGen)) ready.push(ex);
@@ -139,7 +141,7 @@ export function createExerciseQueue(deps: QueueDeps): ExerciseQueue {
         if (retriesLeft > 0 && current(myGen)) {
           const timer = setTimeout(() => {
             retryTimers.delete(timer);
-            if (current(myGen) && ready.length + inFlight < size) prefetchOne(retriesLeft - 1);
+            if (current(myGen) && ready.length + inFlight < size) prefetchOne(retriesLeft - 1, prepared);
           }, retryDelayMs);
           retryTimers.add(timer);
         }
@@ -152,9 +154,16 @@ export function createExerciseQueue(deps: QueueDeps): ExerciseQueue {
       });
   }
 
-  function prefetch(): void {
+  function prefetch(request?: PrefetchRequest): void {
     if (!ownsScope()) return;
     reconcileRevision();
+    if (request) {
+      if (ready.length + inFlight < size) {
+        cancelPrefetchRetries();
+        prefetchOne(1, request);
+      }
+      return;
+    }
     while (ownsScope() && ready.length + inFlight < size) prefetchOne();
   }
 
@@ -169,7 +178,7 @@ export function createExerciseQueue(deps: QueueDeps): ExerciseQueue {
         return ex;
       }
       if (inFlight > 0) {
-        // Next can be tapped before feedback-time generation finishes. Reuse that work instead
+        // Next can be tapped before preparation finishes. Reuse that work instead
         // of launching a third paid request alongside the two prefetches.
         await new Promise<void>((resolve) => waiters.add(resolve));
         continue;

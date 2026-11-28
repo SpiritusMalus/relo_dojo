@@ -6,17 +6,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ApiError, gateKind, postSessionSummary, type Exercise, type ResponseValue, type SessionAnswer } from "../services/api";
 import { track, trackExerciseAnswered } from "../services/analytics";
 import { createLearningSessionTracker } from "../services/learningSession";
-import { createExerciseQueue, type ExerciseQueue } from "../services/exerciseQueue";
+import { createExerciseQueue, type ExerciseQueue, type FetchParams } from "../services/exerciseQueue";
 import ActivationBanner from "../components/ui/ActivationBanner";
 import LimitSheet from "../components/ui/LimitSheet";
 import { beltProgress } from "../store/dojo";
 import ExerciseCard from "../components/ExerciseCard";
 import ResultPanel from "../components/ResultPanel";
 import { useProgress, mergeSteering, DEFAULT_STEERING, type Steering } from "../store/progress";
-import { effectiveSkill, levelToCefr, LISTENING_FORMATS, selectNext, applySteeringAction, type SwerveAction } from "../store/adaptive";
+import { effectiveSkill, levelToCefr, LISTENING_FORMATS, selectNext, applySteeringAction, type ExerciseDraws, type SwerveAction } from "../store/adaptive";
 import SwerveSheet, { type SwerveScope } from "../components/ui/SwerveSheet";
 import RuleSheet from "../components/ui/RuleSheet";
-import { masteryOf, RULE_CARDS } from "../store/curriculum";
+import { evidenceKindFor, masteryOf, RULE_CARDS } from "../store/curriculum";
 import PronunciationCard from "../components/ui/PronunciationCard";
 import { canServePronunciation, voiceFeatureEnabled } from "../services/voice";
 import { useVoiceConsent } from "../store/voiceConsent";
@@ -49,6 +49,8 @@ import { recordJourneySession, loadJourney, stageFromGoals, STAGE_GOAL } from ".
 
 const SESSION_LEN = 10;
 const STARTER_TOPICS = new Set(["word order", "articles", "prepositions"]);
+
+type PreparedExercise = { after: Exercise; draws: ExerciseDraws; params: FetchParams };
 
 export default function PracticeScreen() {
   const scope = useAccountScope();
@@ -122,6 +124,27 @@ export default function PracticeScreen() {
   const sessionSteeringRef = useRef<Steering | null>(null);
   const firstCardPending = useRef(true);
   const selectionRevision = useRef(0);
+  const prepared = useRef<PreparedExercise | null>(null);
+  const selectParams = useCallback((draws?: ExerciseDraws, after?: Exercise): FetchParams => {
+    const progress = progressRef.current;
+    const steering = mergeSteering(progress.steering, sessionSteeringRef.current ?? DEFAULT_STEERING);
+    const { topic, cefr, type } = selectNext(progress, forcedTopicRef.current, steering, undefined, draws);
+    const beginner = cefr === "A1" || cefr === "A2";
+    const useStarterFormat = beginner && firstCardPending.current
+      && STARTER_TOPICS.has(topic) && Object.keys(steering.formatPrefs).length === 0;
+    // The server's authored bank uses the attempt index to rotate examples. Here the live card's
+    // answer has not yet updated that index.
+    const pendingAttempt = after?.topic === topic && evidenceKindFor(after.type, after.evidence_kind) === "topic" ? 1 : 0;
+    return {
+      topic,
+      level: cefr,
+      type: useStarterFormat ? "multiple-choice" : type,
+      practice_index: (progress.topics[topic]?.attempts ?? 0) + pendingAttempt,
+      ...(beginner ? { practice_start: firstCardPending.current } : {}),
+      context: buildContext(progress.profile, undefined, journeyGoalRef.current),
+      mistakes: mistakeHintsForTopic(mistakesRef.current, topic),
+    };
+  }, []);
   const queueRef = useRef<ExerciseQueue | null>(null);
   const queueScopeRef = useRef(scope);
   if (queueRef.current === null || queueScopeRef.current !== scope) {
@@ -136,23 +159,7 @@ export default function PracticeScreen() {
         if (!isCurrentAccountScope(queueScope)) return Promise.reject(new Error("The signed-in account changed."));
         return sessionTracker.fetch(params, signal);
       },
-      selectParams: () => {
-        const steering = mergeSteering(progressRef.current.steering, sessionSteeringRef.current ?? DEFAULT_STEERING);
-        const { topic, cefr, type } = selectNext(progressRef.current, forcedTopicRef.current, steering);
-        const beginner = cefr === "A1" || cefr === "A2";
-        const useStarterFormat = beginner && firstCardPending.current
-          && STARTER_TOPICS.has(topic) && Object.keys(steering.formatPrefs).length === 0;
-        return {
-          topic,
-          level: cefr,
-          type: useStarterFormat ? "multiple-choice" : type,
-          practice_index: progressRef.current.topics[topic]?.attempts ?? 0,
-          // False enables the bounded next-card generation in ordinary beginner practice.
-          ...(beginner ? { practice_start: firstCardPending.current } : {}),
-          context: buildContext(progressRef.current.profile, undefined, journeyGoalRef.current),
-          mistakes: mistakeHintsForTopic(mistakesRef.current, topic),
-        };
-      },
+      selectParams,
     });
   }
   useExerciseQueueLifetime(queueRef.current);
@@ -190,6 +197,7 @@ export default function PracticeScreen() {
     if (loadingRef.current?.queue === queue && loadingRef.current.topic === routeTopic) return;
     const request = { queue, topic: routeTopic };
     selectionRevision.current++;
+    prepared.current = null;
     loadingRef.current = request;
     const current = () => loadingRef.current === request && routeTopicRef.current === routeTopic
       && isCurrentAccountScope(scope) && mountedTracker.current === sessionTracker;
@@ -211,6 +219,15 @@ export default function PracticeScreen() {
       firstCardPending.current = false;
       setExercise(next);
       setRound((r) => r + 1);
+      if (solved + 1 < SESSION_LEN) {
+        const draws = { topic: Math.random(), format: Math.random() };
+        const params = selectParams(draws, next);
+        prepared.current = { after: next, draws, params };
+        queue.prefetch({
+          params,
+          fetch: (request, signal) => sessionTracker.fetchFollowing(next, request, signal),
+        });
+      }
     } catch (e) {
       if (!current()) return;
       // 403 routes by gate kind: "limit" → limit sheet with the upsell; "gated" → the activation
@@ -226,7 +243,7 @@ export default function PracticeScreen() {
       if (current()) setLoading(false);
       if (loadingRef.current === request) loadingRef.current = null;
     }
-  }, [reset, scope, routeTopic, sessionTracker]);
+  }, [reset, scope, routeTopic, sessionTracker, selectParams, solved]);
 
   const openedRoute = useRef<{ queue: ExerciseQueue; topic: string | undefined } | null>(null);
   useEffect(() => {
@@ -270,10 +287,12 @@ export default function PracticeScreen() {
         setSteeredTopic(null);
       }
       selectionRevision.current++;
+      prepared.current = null;
       queueRef.current!.clear();
       if (!result) void loadExercise();
+      else if (solved < SESSION_LEN) queueRef.current!.prefetch();
     },
-    [setSteering, result, submissionLocked, loadExercise]
+    [setSteering, result, submissionLocked, loadExercise, solved]
   );
 
   function onChange(value: ResponseValue | null, display: string) {
@@ -308,13 +327,20 @@ export default function PracticeScreen() {
       if (res.progressAfter) progressRef.current = res.progressAfter;
       sessionTracker.recordGraded(exercise);
       if (solved + 1 < SESSION_LEN && currentSelection()) {
-        // A bound session advances its ordinal only when the current grade is recorded.
-        // The owner-scoped read waits behind the storage write for a wrong answer.
-        void loadMistakes(scope).then((list) => {
-          if (!currentSelection()) return;
-          mistakesRef.current = list;
-          queue.prefetch();
-        });
+        const plan = prepared.current;
+        // Replay the same draws to detect a change caused by the grade, rather than a new random pick.
+        const updated = plan?.after === exercise ? selectParams(plan.draws) : null;
+        const selected = plan?.params;
+        if (!updated || !selected || updated.topic !== selected.topic
+          || updated.level !== selected.level || updated.type !== selected.type) {
+          prepared.current = null;
+          queue.clear();
+          void loadMistakes(scope).then((list) => {
+            if (!currentSelection()) return;
+            mistakesRef.current = list;
+            queue.prefetch();
+          });
+        }
       }
       setSolved((s) => s + 1);
       if (res.correct) setSessionCorrect((c) => c + 1);
@@ -331,6 +357,8 @@ export default function PracticeScreen() {
   function advance(skip = false) {
     if (round <= advancedFrom.current || submitting.current || (skip && submissionLocked)) return;
     advancedFrom.current = round;
+    // Skipping replaces the current ungraded slot. The prepared card belongs to its successor.
+    if (skip) queueRef.current!.clear();
     void loadExercise();
   }
 

@@ -228,7 +228,7 @@ export function typeWeightsForLevel(level: number): Array<[ExerciseType, number]
   ];
 }
 
-function weightedPick<T>(items: T[], weights: number[]): T {
+function weightedPick<T>(items: T[], weights: number[], draw = Math.random()): T {
   // Sanitize weights: a forced/pinned topic absent from TOPIC_PRIORS yields an undefined→NaN weight,
   // which would poison `total` (NaN) and make every `r <= 0` test false, silently always returning the
   // last item. Treat any non-finite or negative weight as 0.
@@ -237,9 +237,9 @@ function weightedPick<T>(items: T[], weights: number[]): T {
   // No positive weight left (all-zero / empty after sanitizing) → fall back to a uniform random pick.
   // Guard the empty-array case so we never index items[-1]/return undefined.
   if (!(total > 0)) {
-    return items.length > 0 ? items[Math.floor(Math.random() * items.length)] : (undefined as T);
+    return items.length > 0 ? items[Math.floor(draw * items.length)] : (undefined as T);
   }
-  let r = Math.random() * total;
+  let r = draw * total;
   for (let i = 0; i < items.length; i++) {
     r -= safe[i];
     if (r <= 0) return items[i];
@@ -340,6 +340,8 @@ export function unlockedTopics(p: Progress): Set<string> {
   return open;
 }
 
+export type ExerciseDraws = { topic: number; format: number };
+
 /** Pick the next exercise's topic, difficulty (CEFR) and type from the learner model, honoring the
  *  learner's `steering` (pinned focus, muted topics/formats, difficulty bias). Pass `forcedTopic` to
  *  drill a chosen topic (difficulty/type still adapt to its level). */
@@ -347,7 +349,8 @@ export function selectNext(
   p: Progress,
   forcedTopic?: string,
   steering?: Steering,
-  today: string = isoDay(new Date())
+  today: string = isoDay(new Date()),
+  draws?: ExerciseDraws,
 ): { topic: string; cefr: Cefr; type: ExerciseType } {
   const all = Object.keys(TOPIC_PRIORS);
   // The mix draws only from course-unlocked topics (mastered + current). A drilled `forcedTopic`
@@ -367,7 +370,8 @@ export function selectNext(
       : weightedPick(
           candidates,
           // Over-weight the pinned topic by a capped factor so it surfaces often without starving variety.
-          candidates.map((t) => topicWeight(p, t, today) * (pin && t === pin ? PIN_BOOST : 1))
+          candidates.map((t) => topicWeight(p, t, today) * (pin && t === pin ? PIN_BOOST : 1)),
+          draws?.topic,
         );
 
   const level = servedSkill(p, topic);
@@ -392,7 +396,8 @@ export function selectNext(
   const constructive = new Set<ExerciseType>(["build-the-sentence", "transform-the-sentence", "tap-the-error", "multiple-blanks", "order-the-dialog", "listen-and-retell"]);
   const type = weightedPick(
     tw.map(([t]) => t),
-    tw.map(([t, w]) => w * (struggling ? (constructive.has(t) ? 0.5 : 1.5) : confident ? (constructive.has(t) ? 1.5 : 0.8) : 1))
+    tw.map(([t, w]) => w * (struggling ? (constructive.has(t) ? 0.5 : 1.5) : confident ? (constructive.has(t) ? 1.5 : 0.8) : 1)),
+    draws?.format,
   );
   return { topic, cefr: levelToCefr(servedLevel), type };
 }
