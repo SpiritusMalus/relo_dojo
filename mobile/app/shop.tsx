@@ -4,6 +4,7 @@ import { StatusBar } from "expo-status-bar";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { trackPaywallView } from "../services/analytics";
+import { billingEnabled } from "../services/billing";
 import { useTheme } from "../theme/theme";
 import { useI18n } from "../store/i18n";
 import { EXTRA_PACK_SIZE, PRICE_EXTRA_PACK, useWallet } from "../store/wallet";
@@ -94,15 +95,14 @@ export default function ShopScreen() {
           />
         </Card>
 
-        {/* Extra pack — only meaningful on the free tier. */}
-        {!isPremium && (
+        {leftToday !== null && !isPremium && (
           <Card>
             <View style={styles.row}>
               <Txt style={{ fontSize: 36 }}>🥋</Txt>
               <View style={{ flex: 1 }}>
                 <Txt variant="bodyStrong">{tr("shop.extraPack", { n: EXTRA_PACK_SIZE })}</Txt>
                 <Txt variant="secondary" color={t.c.ink2}>
-                  {leftToday !== null ? tr("shop.extraPackSub", { n: leftToday }) : ""}
+                  {tr("shop.extraPackSub", { n: leftToday })}
                 </Txt>
               </View>
             </View>
@@ -115,7 +115,7 @@ export default function ShopScreen() {
         )}
 
         {/* Subscription access stays separate from the learner's earned belt. */}
-        {!isPremium && (
+        {!isPremium && (leftToday !== null || billingEnabled()) && (
           <Card style={{ borderColor: t.c.gold, borderWidth: 1 }}>
             <View style={styles.row}>
               <Icon name="plus" size={36} color={t.c.ink} />

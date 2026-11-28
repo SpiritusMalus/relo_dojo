@@ -14,16 +14,12 @@ import { createExerciseQueue, type ExerciseQueue } from "../services/exerciseQue
 import { trackExerciseAnswered } from "../services/analytics";
 import ActivationBanner from "../components/ui/ActivationBanner";
 import LimitSheet from "../components/ui/LimitSheet";
-import RegisterWall from "../components/ui/RegisterWall";
 import ExerciseCard from "../components/ExerciseCard";
 import ResultPanel from "../components/ResultPanel";
 import { beltProgress } from "../store/dojo";
 import { ensureOffer } from "../store/offers";
 import { useProgress } from "../store/progress";
-import { useAuth } from "../store/auth";
 import { captureAccountScope, isCurrentAccountScope } from "../store/accountScope";
-import { deliverGuestExercise } from "../store/guestLimit";
-import { localDate } from "../store/streak";
 import { useExerciseCheck } from "../store/useExerciseCheck";
 import { useExerciseQueueLifetime } from "../store/useExerciseQueueLifetime";
 import { useI18n } from "../store/i18n";
@@ -54,7 +50,6 @@ export default function ChallengeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { progress } = useProgress();
-  const { token } = useAuth();
   const ownerScope = useRef(captureAccountScope()).current;
   const { t: tr, lang } = useI18n();
   const { result, checking, submissionLocked, error: checkError, checkErrorKey, check, reset, beginAttempt, markHintUsed } = useExerciseCheck();
@@ -84,7 +79,6 @@ export default function ChallengeScreen() {
   const [error, setError] = useState<string | null>(null);
   const [limited, setLimited] = useState(false); // 403 "daily_limit": free-tier cap → upsell sheet
   const [gated, setGated] = useState(false); // 403 starter/activation → activation prompt
-  const [guestLimited, setGuestLimited] = useState(false); // anon hit today's shared client cap → register wall
 
   const [timeLeft, setTimeLeft] = useState(CHALLENGE_SECONDS);
   const [score, setScore] = useState(0);
@@ -102,7 +96,6 @@ export default function ChallengeScreen() {
   const active = useRef(true);
   const runRef = useRef<{ ended: boolean } | null>(null);
   const submittingRef = useRef(false);
-  const replacement = useRef(false);
   const currentRun = useCallback((run: typeof runRef.current) =>
     active.current && !!run && runRef.current === run && !run.ended && isCurrentAccountScope(ownerScope), [ownerScope]);
 
@@ -118,28 +111,20 @@ export default function ChallengeScreen() {
   }, [ownerScope]);
 
   const loadingRef = useRef(false);
-  const loadExercise = useCallback(async (replace = false) => {
+  const loadExercise = useCallback(async () => {
     const run = runRef.current;
     if (loadingRef.current || !currentRun(run)) return;
     loadingRef.current = true;
-    replacement.current = replace;
     setLoading(true);
     setError(null);
     setLimited(false);
     setGated(false);
-    setGuestLimited(false);
     reset();
     setResponse(null);
     setExercise(null);
-    // Guests get the same daily allowance as Practice (store/guestLimit.ts). The Challenge draws from
-    // the same LLM-backed queue, so it must consume the SHARED cap too — otherwise it's a free,
-    // unmetered way for anon users to burn model calls. On exhaustion: pause the run, show the wall.
     try {
-      const next = !replace && !token
-        ? await deliverGuestExercise(localDate(new Date()), () => queueRef.current!.next())
-        : await queueRef.current!.next();
+      const next = await queueRef.current!.next();
       if (!currentRun(run)) return;
-      if (!next) { setGuestLimited(true); return; }
       setExercise(next);
       setRound((r) => r + 1);
       setPhase("solving");
@@ -157,13 +142,13 @@ export default function ChallengeScreen() {
       loadingRef.current = false;
       if (currentRun(run)) setLoading(false);
     }
-  }, [reset, token, currentRun]);
+  }, [reset, currentRun]);
 
   // Only learner time is counted. Waiting to load or check a card pauses the clock.
   useEffect(() => {
     const run = runRef.current;
     if (!currentRun(run) || (phase !== "solving" && phase !== "feedback")) return;
-    if (loading || checking || (submissionLocked && !result) || error || limited || gated || guestLimited || timeLeft <= 0) return;
+    if (loading || checking || (submissionLocked && !result) || error || limited || gated || timeLeft <= 0) return;
     const id = setTimeout(() => {
       if (!currentRun(run) || submittingRef.current || loadingRef.current) return;
       const seconds = Math.max(0, timeLeftRef.current - 1);
@@ -171,7 +156,7 @@ export default function ChallengeScreen() {
       setTimeLeft(seconds);
     }, 1000);
     return () => clearTimeout(id);
-  }, [phase, timeLeft, loading, checking, submissionLocked, result, error, limited, gated, guestLimited, currentRun]);
+  }, [phase, timeLeft, loading, checking, submissionLocked, result, error, limited, gated, currentRun]);
 
   const finish = useCallback(async () => {
     const run = runRef.current;
@@ -213,10 +198,6 @@ export default function ChallengeScreen() {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
     if (router.canGoBack()) router.back();
     else router.replace("/(tabs)/train");
-  }
-
-  function retryLoad() {
-    void loadExercise(replacement.current);
   }
 
   function onChange(value: ResponseValue | null) {
@@ -359,18 +340,7 @@ export default function ChallengeScreen() {
             score earned so far. */}
         {limited && !loading && (
           <View style={{ gap: 12, marginTop: 20 }}>
-            <LimitSheet belt={beltProgress(progress).belt} onUnlocked={retryLoad} />
-            <Button label={tr("ch.backHome")} variant="ghost" onPress={close} />
-          </View>
-        )}
-
-        {guestLimited && !loading && (
-          <View style={{ gap: 12, marginTop: 20 }}>
-            <RegisterWall
-              reason="limit"
-              onCreate={() => router.push("/login")}
-              onDismiss={() => router.back()}
-            />
+            <LimitSheet belt={beltProgress(progress).belt} onUnlocked={loadExercise} />
             <Button label={tr("ch.backHome")} variant="ghost" onPress={close} />
           </View>
         )}
@@ -381,7 +351,7 @@ export default function ChallengeScreen() {
             <Txt variant="secondary" color={t.c.ink3} style={{ textAlign: "center" }}>
               {tr("activate.lockedMsg")}
             </Txt>
-            <Button label={tr("action.tryAgain")} variant="ghost" onPress={retryLoad} />
+            <Button label={tr("action.tryAgain")} variant="ghost" onPress={loadExercise} />
             <Button label={tr("ch.backHome")} variant="ghost" onPress={close} />
           </View>
         )}
@@ -399,7 +369,7 @@ export default function ChallengeScreen() {
             <Txt variant="caption" color={t.c.ink3} style={{ textAlign: "center" }}>
               {error}
             </Txt>
-            <Button label={tr("action.tryAgain")} variant="ghost" onPress={retryLoad} />
+            <Button label={tr("action.tryAgain")} variant="ghost" onPress={loadExercise} />
           </View>
         )}
         {checkError && !error && (
@@ -409,7 +379,7 @@ export default function ChallengeScreen() {
         {exercise && !loading && (
           <ExerciseCard onHint={markHintUsed} key={round} exercise={exercise} feedback={result ?? undefined}
             locked={checking || submissionLocked || phase === "feedback"} onChange={onChange} onSkip={() => {
-              if (!submittingRef.current && !submissionLocked && phase === "solving") void loadExercise(true);
+              if (!submittingRef.current && !submissionLocked && phase === "solving") void loadExercise();
             }} />
         )}
 

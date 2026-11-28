@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.config import settings
 from ..db.models import AwardedToken, LearningIssuedItem, LearningSession, Progress, User
-from .gating import _utc_day
+from .gating import _normalize_day, _utc_day
 
 _UNKNOWN_ITEM = "Unknown shop item."
 _NOT_ENOUGH = "Not enough koku."
@@ -132,10 +132,10 @@ async def spend(user: User, db: AsyncSession, item: str, qty: int) -> User:
         )
         short = _NOT_ENOUGH
     elif item in ("extra_pack", "extra_pack_promo"):
+        if not settings.EXERCISE_QUOTAS_ENABLED:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Exercises are already unlimited.")
         # Two-step on purpose: the coin debit is the guarded (race-safe) part; the quota bump is a
         # plain ORM update on the already-loaded row, committed together with the debit below.
-        from .gating import _normalize_day  # local import — avoids a module cycle
-
         cost = settings.PRICE_EXTRA_PACK * qty
         stmt = (
             update(User)

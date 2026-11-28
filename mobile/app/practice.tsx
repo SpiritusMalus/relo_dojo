@@ -46,9 +46,6 @@ import { learningLoopCopy } from "../i18n/learningLoopCopy";
 import { useAuth } from "../store/auth";
 import { recordLessonFinished } from "../store/registerWall";
 import { recordJourneySession, loadJourney, stageFromGoals, STAGE_GOAL } from "../store/journey";
-import { deliverGuestExercise } from "../store/guestLimit";
-import { localDate } from "../store/streak";
-import RegisterWall from "../components/ui/RegisterWall";
 
 const SESSION_LEN = 10;
 
@@ -158,7 +155,6 @@ export default function PracticeScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [gated, setGated] = useState(false); // 403: account not activated / starter limit reached
   const [limited, setLimited] = useState(false); // 403 "daily_limit": free-tier cap → upsell sheet
-  const [guestLimited, setGuestLimited] = useState(false); // anon hit today's client-side cap → register wall
   const [solved, setSolved] = useState(0);
   const [sessionCorrect, setSessionCorrect] = useState(0);
   const [sessionXp, setSessionXp] = useState(0);
@@ -173,42 +169,32 @@ export default function PracticeScreen() {
   const [ruleOpen, setRuleOpen] = useState(false); // 📖 rule card for the current card's topic
   const submitting = useRef(false);
   const advancedFrom = useRef(0);
-  const replacement = useRef(false);
 
   const shake = useRef(new Animated.Value(0)).current;
 
   const loadingRef = useRef<{ queue: ExerciseQueue; topic: string | undefined } | null>(null);
-  const loadExercise = useCallback(async (replace = false) => {
+  const loadExercise = useCallback(async () => {
     const queue = queueRef.current!;
     if (!isCurrentAccountScope(scope) || submitting.current) return;
     if (loadingRef.current?.queue === queue && loadingRef.current.topic === routeTopic) return;
     const request = { queue, topic: routeTopic };
     loadingRef.current = request;
-    replacement.current = replace;
     const current = () => loadingRef.current === request && isCurrentAccountScope(scope) && mountedTracker.current === sessionTracker;
     setLoading(true);
     setLoadError(null);
     setGated(false);
     setLimited(false);
-    setGuestLimited(false);
     reset();
     setResponse(null);
     setResponseDisplay("");
     setExercise(null);
-    // Guests get the same daily allowance as a free account (store/guestLimit.ts). On exhaustion we
-    // show the register wall instead of fetching — registering lifts the cap and adds sync. (The
-    // server doesn't meter anonymous callers; this is the client-side incentive fix.)
-    // `replace` (a swerve swapping the current card) reuses the slot already counted — no re-charge.
     try {
       // Refresh the local miss list so freshly-refilled cards can target the latest weak points.
       const list = await loadMistakes(scope);
       if (!current()) return;
       mistakesRef.current = list;
-      const next = !replace && !token
-        ? await deliverGuestExercise(localDate(new Date()), () => queue.next())
-        : await queue.next();
+      const next = await queue.next();
       if (!current()) return;
-      if (!next) { setGuestLimited(true); return; }
       setExercise(next);
       setRound((r) => r + 1);
     } catch (e) {
@@ -226,7 +212,7 @@ export default function PracticeScreen() {
       if (current()) setLoading(false);
       if (loadingRef.current === request) loadingRef.current = null;
     }
-  }, [reset, token, scope, routeTopic, sessionTracker]);
+  }, [reset, scope, routeTopic, sessionTracker]);
 
   const openedRoute = useRef<{ queue: ExerciseQueue; topic: string | undefined } | null>(null);
   useEffect(() => {
@@ -269,7 +255,7 @@ export default function PracticeScreen() {
         setSteeredTopic(null);
       }
       queueRef.current!.clear();
-      if (!result) void loadExercise(true); // reuse the already-counted slot — no extra guest charge
+      if (!result) void loadExercise();
     },
     [setSteering, result, submissionLocked, loadExercise]
   );
@@ -312,14 +298,10 @@ export default function PracticeScreen() {
     }
   }
 
-  function advance(replace = false) {
-    if (round <= advancedFrom.current || submitting.current || (replace && submissionLocked)) return;
+  function advance(skip = false) {
+    if (round <= advancedFrom.current || submitting.current || (skip && submissionLocked)) return;
     advancedFrom.current = round;
-    void loadExercise(replace);
-  }
-
-  function retryLoad() {
-    void loadExercise(replacement.current);
+    void loadExercise();
   }
 
   async function saveDojoDay() {
@@ -469,17 +451,7 @@ export default function PracticeScreen() {
 
         {limited && !loading && (
           <View style={{ marginTop: 20 }}>
-            <LimitSheet belt={beltProgress(progress).belt} onUnlocked={retryLoad} />
-          </View>
-        )}
-
-        {guestLimited && !loading && (
-          <View style={{ marginTop: 20 }}>
-            <RegisterWall
-              reason="limit"
-              onCreate={() => router.push("/login")}
-              onDismiss={() => router.back()}
-            />
+            <LimitSheet belt={beltProgress(progress).belt} onUnlocked={loadExercise} />
           </View>
         )}
 
@@ -489,7 +461,7 @@ export default function PracticeScreen() {
             <Txt variant="secondary" color={t.c.ink3} style={{ textAlign: "center" }}>
               {tr("activate.lockedMsg")}
             </Txt>
-            <Button label={tr("action.tryAgain")} variant="ghost" onPress={retryLoad} />
+            <Button label={tr("action.tryAgain")} variant="ghost" onPress={loadExercise} />
           </View>
         )}
 
@@ -498,7 +470,7 @@ export default function PracticeScreen() {
             <Txt variant="bodyStrong" accessibilityRole="alert" style={{ textAlign: "center" }}>
               {tr("err.exercise.title")}
             </Txt>
-            <Button label={tr("action.tryAgain")} variant="ghost" onPress={retryLoad} />
+            <Button label={tr("action.tryAgain")} variant="ghost" onPress={loadExercise} />
           </View>
         )}
 

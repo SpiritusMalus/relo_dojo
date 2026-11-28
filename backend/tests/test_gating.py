@@ -8,6 +8,11 @@ from app.core.config import settings
 from app.services import gating
 
 
+@pytest.fixture
+def legacy_quotas(monkeypatch):
+    monkeypatch.setattr(settings, "EXERCISE_QUOTAS_ENABLED", True)
+
+
 class _FakeDB:
     def __init__(self) -> None:
         self.commits = 0
@@ -34,14 +39,14 @@ def _code(exc_value) -> str | None:
     return detail.get("code") if isinstance(detail, dict) else None
 
 
-async def test_quota_noop_for_anonymous_and_premium():
+async def test_quota_noop_for_anonymous_and_premium(legacy_quotas):
     db = _FakeDB()
     await gating.consume_daily_exercise(None, db)
     await gating.consume_daily_exercise(_user(True, premium=True), db)
     assert db.commits == 0  # nothing metered
 
 
-async def test_starter_quota_counts_and_blocks_unverified(monkeypatch):
+async def test_starter_quota_counts_and_blocks_unverified(monkeypatch, legacy_quotas):
     monkeypatch.setattr(settings, "STARTER_DAILY_LIMIT", 2)
     db = _FakeDB()
     u = _user(False)
@@ -54,7 +59,7 @@ async def test_starter_quota_counts_and_blocks_unverified(monkeypatch):
     assert _code(exc.value) == "starter_limit"
 
 
-async def test_free_quota_counts_and_blocks_verified(monkeypatch):
+async def test_free_quota_counts_and_blocks_verified(monkeypatch, legacy_quotas):
     monkeypatch.setattr(settings, "FREE_DAILY_LIMIT", 3)
     db = _FakeDB()
     u = _user(True)
@@ -66,14 +71,14 @@ async def test_free_quota_counts_and_blocks_verified(monkeypatch):
     assert _code(exc.value) == "daily_limit"
 
 
-async def test_metered_consume_takes_a_row_lock(monkeypatch):
+async def test_metered_consume_takes_a_row_lock(monkeypatch, legacy_quotas):
     monkeypatch.setattr(settings, "STARTER_DAILY_LIMIT", 5)
     db = _FakeDB()
     await gating.consume_daily_exercise(_user(False), db)
     assert db.locked == 1  # SELECT ... FOR UPDATE serializes concurrent requests
 
 
-async def test_quota_resets_on_new_day(monkeypatch):
+async def test_quota_resets_on_new_day(monkeypatch, legacy_quotas):
     monkeypatch.setattr(settings, "STARTER_DAILY_LIMIT", 2)
     db = _FakeDB()
     u = _user(False, day="2000-01-01", used=99)  # stale day with a maxed counter
@@ -94,7 +99,7 @@ def test_day_offset_shifts_the_billing_day(monkeypatch):
     assert rewards._utc_day is gating._utc_day
 
 
-def test_left_today_tiers(monkeypatch):
+def test_left_today_tiers(monkeypatch, legacy_quotas):
     monkeypatch.setattr(settings, "FREE_DAILY_LIMIT", 20)
     assert gating.left_today(None) is None  # anonymous: unmetered
     assert gating.left_today(_user(True, premium=True)) is None  # premium: unlimited
@@ -106,7 +111,7 @@ def test_left_today_tiers(monkeypatch):
     assert gating.left_today(_user(True, day=today, used=-10)) == 30
 
 
-def test_ensure_daily_quota_is_a_readonly_precheck(monkeypatch):
+def test_ensure_daily_quota_is_a_readonly_precheck(monkeypatch, legacy_quotas):
     # The pre-check raises for a capped caller WITHOUT incrementing, so the endpoint can reject the
     # request before spending an LLM call — and a later failed generation never burns the quota.
     monkeypatch.setattr(settings, "FREE_DAILY_LIMIT", 2)

@@ -24,7 +24,7 @@ const MIGRATED_FLAG = "relo_dojo/_migrated/v1";
 // AsyncStorage key renames: old "grammar-dojo/..." → new "relo_dojo/...". Keep this list in sync
 // with the STORAGE_KEY constants in the store modules (and theme.ts's THEME_KEY).
 const ASYNC_KEY_PAIRS: ReadonlyArray<readonly [oldKey: string, newKey: string]> = [
-  ["grammar-dojo/guest-limit/v1", "relo_dojo/guest-limit/v1"], // store/guestLimit.ts
+  ["grammar-dojo/guest-limit/v1", "relo_dojo/guest-limit/v1"], // legacy counter, no longer read
   ["grammar-dojo/mistakes/v1", "relo_dojo/mistakes/v1"], // store/mistakes.ts
   ["grammar-dojo/progress/v1", "relo_dojo/progress/v1"], // store/progress.tsx
   ["grammar-dojo/lang/v1", "relo_dojo/lang/v1"], // store/i18n.tsx

@@ -1,10 +1,11 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import TestRenderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import type { ExerciseProps } from "../../components/types";
 import Button from "../../components/ui/Button";
 import { RU_TOPIC_LABELS } from "../../i18n/strings";
 import { ApiError, type Exercise } from "../../services/api";
 import type { PersonalPracticeTarget } from "../../services/personalPractice";
-import { loadGuestLimit, resetGuestLimit } from "../../store/guestLimit";
+import { localDate } from "../../store/streak";
 import { ThemeProvider } from "../../theme/theme";
 import PersonalPracticeScreen from "../personal-practice";
 
@@ -61,6 +62,7 @@ jest.mock("../../components/ExerciseCard", () => (props: typeof mockCard) => { m
 jest.mock("../../components/ResultPanel", () => () => null);
 
 const target: PersonalPracticeTarget = { topic: "prepositions", level: "A2", mistakes: [] };
+const LEGACY_GUEST_LIMIT_KEY = "relo_dojo/guest-limit/v1";
 const card: Exercise = {
   type: "multiple-choice", topic: "prepositions", level: "A2", text: "We take care ___ our dog.",
   prompt: "", tiles: [], options: ["in", "of"], tokens: [], left: [], right: [], blankOptions: [], token: "token",
@@ -74,7 +76,7 @@ beforeEach(async () => {
   mockGrade.mockReset();
   mockTargets.mockReturnValue([target]);
   mockTopic = undefined;
-  await resetGuestLimit();
+  await AsyncStorage.removeItem(LEGACY_GUEST_LIMIT_KEY);
   let id = 0;
   mockLoad.mockImplementation(async (selection) => ({
     ...card, topic: selection.topic, level: selection.level, token: `test-${++id}`, text: `Example ${id}`,
@@ -134,7 +136,6 @@ it("warms the first checkpoint while the final practice example is open and with
       expect(mockCard.exercise.text).toBe("Example 3");
       expect(readyCards()[3]).toEqual({ stage: "test", seen: ["Example 1", "Example 2", "Example 3"] });
       expect(button("Начать зачёт")).toBeUndefined();
-      expect((await loadGuestLimit()).used).toBe(3);
     }
     await answer(false);
     expect(mockCard.feedback?.correct).toBe(false);
@@ -146,9 +147,7 @@ it("warms the first checkpoint while the final practice example is open and with
     { stage: "practice", seen: ["Example 1", "Example 2"] },
     { stage: "test", seen: ["Example 1", "Example 2", "Example 3"] },
   ]);
-  expect((await loadGuestLimit()).used).toBe(3);
   await tap("Начать зачёт");
-  expect((await loadGuestLimit()).used).toBe(4);
   expect(readyCards().slice(3)).toEqual([
     { stage: "test", seen: ["Example 1", "Example 2", "Example 3"] },
     { stage: "test", seen: ["Example 1", "Example 2", "Example 3", "Example 4"] },
@@ -167,6 +166,8 @@ it("warms the first checkpoint while the final practice example is open and with
 });
 
 it("aborts the old topic and uses the new in-flight slot when Start is pressed immediately", async () => {
+  const oldGuestLimit = JSON.stringify({ day: localDate(new Date()), used: 20 });
+  await AsyncStorage.setItem(LEGACY_GUEST_LIMIT_KEY, oldGuestLimit);
   const articles = { ...target, topic: "articles" };
   const oldRequest = deferExercise();
   const newRequest = deferExercise();
@@ -188,26 +189,43 @@ it("aborts the old topic and uses the new in-flight slot when Start is pressed i
   expect(JSON.stringify(screen.toJSON())).toContain("Задание 1 из 3");
   expect(button("Проверить")).toBeUndefined();
   expect(mockLoad).toHaveBeenCalledTimes(2);
-  expect((await loadGuestLimit()).used).toBe(0);
 
   const selectedCard = { ...card, topic: "articles", token: "selected", text: "Please close ___ door." };
   await act(async () => { newRequest.resolve(selectedCard); });
   expect(mockCard.exercise).toEqual(selectedCard);
   expect(mockLoad.mock.calls.map(([selection]) => selection.topic)).toEqual(["prepositions", "articles", "articles"]);
   expect(readyCards()[2].seen).toEqual([selectedCard.text]);
-  expect((await loadGuestLimit()).used).toBe(1);
+  expect(await AsyncStorage.getItem(LEGACY_GUEST_LIMIT_KEY)).toBe(oldGuestLimit);
 });
 
-it("warms the valid topic received from a checked text and waits for Start to spend guest quota", async () => {
+it("warms the valid topic received from a checked text and waits for Start to show it", async () => {
   mockTopic = "prepositions";
   await render();
   expect(readyCards()).toEqual([{ stage: "practice", seen: [] }]);
   expect(mockLoad.mock.calls[0][0]).toEqual(target);
-  expect((await loadGuestLimit()).used).toBe(0);
+  expect(button("Проверить")).toBeUndefined();
   await tap("Начать тренировку");
   expect(mockCard.exercise.text).toBe("Example 1");
   expect(mockLoad).toHaveBeenCalledTimes(2);
-  expect((await loadGuestLimit()).used).toBe(1);
+});
+
+it("discards the first prepared card when leaving before Start", async () => {
+  const oldGuestLimit = JSON.stringify({ day: localDate(new Date()), used: 19 });
+  await AsyncStorage.setItem(LEGACY_GUEST_LIMIT_KEY, oldGuestLimit);
+  const prefetched = deferExercise();
+  mockLoad.mockReturnValueOnce(prefetched.promise);
+  await render();
+  await chooseTopic("prepositions");
+  const signal = mockLoad.mock.calls[0][3];
+  const start = button("Начать тренировку").props.onPress;
+  const close = screen.root.findAll((node) => node.props.accessibilityLabel === "Закрыть тренировку"
+    && typeof node.props.onPress === "function")[0].props.onPress;
+  await act(async () => { close(); start(); prefetched.resolve(card); });
+  expect(mockBack).toHaveBeenCalledTimes(1);
+  expect(signal.aborted).toBe(true);
+  expect(mockLoad).toHaveBeenCalledTimes(1);
+  expect(button("Проверить")).toBeUndefined();
+  expect(await AsyncStorage.getItem(LEGACY_GUEST_LIMIT_KEY)).toBe(oldGuestLimit);
 });
 
 it("offers one retry for the same round after a load error", async () => {
@@ -226,7 +244,7 @@ it("offers one retry for the same round after a load error", async () => {
   expect(JSON.stringify(screen.toJSON())).toContain("Задание 1 из 3");
 });
 
-it("both Next taps wait for one pending prefetched card and guests spend quota only on visible cards", async () => {
+it("both Next taps wait for one pending prefetched card", async () => {
   const first = { ...card, token: "first", text: "First visible example" };
   const second = { ...card, token: "second", text: "Next visible example" };
   const prefetched = deferExercise();
@@ -234,7 +252,6 @@ it("both Next taps wait for one pending prefetched card and guests spend quota o
   await render();
   await tap("Начать тренировку");
   expect(mockLoad).toHaveBeenCalledTimes(2);
-  expect((await loadGuestLimit()).used).toBe(1);
 
   act(() => mockCard.onChange("of", "of"));
   const submit = button("Проверить").props.onPress;
@@ -245,19 +262,16 @@ it("both Next taps wait for one pending prefetched card and guests spend quota o
   expect(mockLoad).toHaveBeenCalledTimes(2);
   expect(JSON.stringify(screen.toJSON())).toContain("Задание 2 из 3");
   expect(button("Проверить")).toBeUndefined();
-  expect((await loadGuestLimit()).used).toBe(1);
 
   await act(async () => { prefetched.resolve(second); });
   expect(mockCard.exercise).toEqual(second);
   expect(mockLoad).toHaveBeenCalledTimes(3);
   expect(readyCards()[2].seen).toEqual([first.text, second.text]);
-  expect((await loadGuestLimit()).used).toBe(2);
 
   await act(async () => { advance(); await submit(); });
   expect(mockCard.exercise).toEqual(second);
   expect(mockLoad).toHaveBeenCalledTimes(3);
   expect(mockGrade).toHaveBeenCalledTimes(1);
-  expect((await loadGuestLimit()).used).toBe(2);
 });
 
 it("surfaces a speculative failure on Next and requests the same round once on retry", async () => {
@@ -301,7 +315,6 @@ it("aborts speculative work on close and rejects a retained answer button callba
   await act(async () => { prefetched.resolve({ ...card, token: "late", text: "Late example" }); });
   expect(mockCard.exercise).toEqual(first);
   expect(mockLoad).toHaveBeenCalledTimes(2);
-  expect((await loadGuestLimit()).used).toBe(1);
 });
 
 it("replaces the prefetched card when the displayed exercise expires", async () => {
@@ -355,7 +368,6 @@ it("rebuilds the first checkpoint request if the last practice example needs rep
   expect(obsoleteSignal.aborted).toBe(true);
   expect(mockCard.exercise).toEqual(replacement);
   expect(readyCards()[5]).toEqual({ stage: "test", seen: [...practiceCards.map(({ text }) => text), replacement.text] });
-  expect((await loadGuestLimit()).used).toBe(4);
   await act(async () => { obsoleteQuiz.resolve({ ...replacement, token: "discarded" }); });
   await answer(true);
   await tap("К зачёту");
@@ -363,7 +375,6 @@ it("rebuilds the first checkpoint request if the last practice example needs rep
   await tap("Начать зачёт");
   expect(mockCard.exercise).toEqual(replacementQuiz);
   expect(mockLoad).toHaveBeenCalledTimes(7);
-  expect((await loadGuestLimit()).used).toBe(5);
 });
 
 it("requires an eligible saved mistake or a topic from text review before loading an exercise", async () => {

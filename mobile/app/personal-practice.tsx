@@ -17,12 +17,10 @@ import {
 import { personalPracticeEnabled } from "../services/personalPracticeEnabled";
 import { isCurrentAccountScope, type AccountScope } from "../store/accountScope";
 import { effectiveSkill, levelToCefr } from "../store/adaptive";
-import { deliverGuestExercise, loadGuestLimit, remaining } from "../store/guestLimit";
 import { useI18n } from "../store/i18n";
 import { loadMistakes } from "../store/mistakes";
 import { TOPIC_LABELS } from "../store/onboarding";
 import { useProgress } from "../store/progress";
-import { localDate } from "../store/streak";
 import { useAccountScope } from "../store/useAccountScope";
 import { useExerciseCheck, type Result } from "../store/useExerciseCheck";
 import { useTheme } from "../theme/theme";
@@ -109,7 +107,7 @@ function PracticeSession({ scope, requestedTopic }: { scope: AccountScope; reque
       const available = personalPracticeTargets(stored, defaultLevel, requestedTopic);
       choice.current.target = available[0];
       setTargets(available);
-      if (available[0] && available[0].topic === requestedTopic) warmFirstPractice(available[0]);
+      if (available[0] && available[0].topic === requestedTopic) warmCard(available[0], "practice", 1);
     } catch {
       if (open()) setSourceError(true);
     } finally {
@@ -132,15 +130,9 @@ function PracticeSession({ scope, requestedTopic }: { scope: AccountScope; reque
     return request;
   }
 
-  async function warmCard(selection: PersonalPracticeTarget, stage: Stage, number: number, stillRelevant: () => boolean) {
-    if (scope.owner === "guest" && remaining(await loadGuestLimit(), localDate(new Date())) === 0) return;
-    // The quota read may finish after a topic change, a replacement, or an exit.
-    if (!open() || delivering.current || pendingCard.current || !stillRelevant()) return;
+  function warmCard(selection: PersonalPracticeTarget, stage: Stage, number: number) {
+    if (!open() || delivering.current || pendingCard.current) return;
     startCardRequest(selection, stage, number);
-  }
-
-  function warmFirstPractice(selection: PersonalPracticeTarget) {
-    void warmCard(selection, "practice", 1, () => choice.current.open && choice.current.target === selection);
   }
 
   function selectTopic(index: number) {
@@ -149,16 +141,16 @@ function PracticeSession({ scope, requestedTopic }: { scope: AccountScope; reque
     if (choice.current.target !== selection) discardPendingCard();
     choice.current.target = selection;
     setSelected(index);
-    warmFirstPractice(selection);
+    warmCard(selection, "practice", 1);
   }
 
-  function warmNextCard(selection: PersonalPracticeTarget, stage: Stage, number: number, shown: Exercise) {
+  function warmNextCard(selection: PersonalPracticeTarget, stage: Stage, number: number) {
     if (number < stageCount(stage)) {
-      void warmCard(selection, stage, number + 1, () => visibleCard.current === shown);
+      warmCard(selection, stage, number + 1);
     } else if (stage === "practice") {
       // The first checkpoint card must also differ from the last visible practice example.
       // Keep this request while the learner reads the checkpoint introduction.
-      void warmCard(selection, "test", 1, () => visibleCard.current === shown || readyAfter.current === shown);
+      warmCard(selection, "test", 1);
     }
   }
 
@@ -211,28 +203,19 @@ function PracticeSession({ scope, requestedTopic }: { scope: AccountScope; reque
     setResponseDisplay("");
     grade.reset();
     scroll.current?.scrollTo({ y: 0, animated: false });
-    const fetchForDelivery = async () => {
-      if (!open()) throw new ApiError("Request cancelled.", 409, "request_aborted");
+    let shown = false;
+    try {
+      if (!open()) return;
       request ??= startCardRequest(selection, stage, number);
       const result = await request.result;
-      if (!open() || request.controller.signal.aborted) {
-        throw new ApiError("Request cancelled.", 409, "request_aborted");
-      }
+      if (!open() || request.controller.signal.aborted) return;
       if ("error" in result) throw result.error;
-      return result.exercise;
-    };
-    let shown: Exercise | null = null;
-    try {
-      const next = scope.owner === "guest"
-        ? await deliverGuestExercise(localDate(new Date()), fetchForDelivery)
-        : await fetchForDelivery();
-      if (!open()) return;
-      if (!next) throw new ApiError("Daily exercise limit reached.", 403, "daily_limit");
+      const next = result.exercise;
       seen.current.push(next);
       visibleCard.current = next;
       grade.beginAttempt(next);
       setExercise(next);
-      shown = next;
+      shown = true;
     } catch (error) {
       if (open()) setLoadError(explainLoadError(error));
     } finally {
@@ -240,7 +223,7 @@ function PracticeSession({ scope, requestedTopic }: { scope: AccountScope; reque
       delivering.current = false;
       if (open()) setLoading(false);
     }
-    if (shown) warmNextCard(selection, stage, number, shown);
+    if (shown) warmNextCard(selection, stage, number);
   }
 
   async function submit() {
