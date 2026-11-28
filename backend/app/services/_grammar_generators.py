@@ -27,6 +27,7 @@ from ._grammar_prompts import (
     TOPICS,
     _cefr,
     _max_words,
+    _needs_everyday_english,
     _norm,
     _normalize_blanks,
     _resolve_odd,
@@ -130,6 +131,13 @@ REVIEW_SCHEMA: dict[str, Any] = {
     "required": ["valid", "reason"],
 }
 
+# Clear software terms that can leak from the default IT profile into basic grammar drills.
+# The independent reviewer covers broader vocabulary and grammatical difficulty.
+_SOFTWARE_JARGON = re.compile(
+    r"\b(?:apis?|backends?|frontends?|cach(?:e[ds]?|ing)|microservices?|sql|kubernetes|pull requests?)\b",
+    re.IGNORECASE,
+)
+
 
 async def _review_exercise(item: dict[str, Any], level: str | None) -> dict[str, Any] | None:
     """Fail closed on a wrong key, ambiguity, broken translation or unsuitable difficulty.
@@ -138,11 +146,14 @@ async def _review_exercise(item: dict[str, Any], level: str | None) -> dict[str,
     work. A JSON schema cannot establish pedagogy. This is an additional quality filter, not a
     mathematical guarantee that every possible English sentence has one interpretation.
     """
+    visible = {key: value for key, value in item.items() if key != "token"}
+    evidence = _NON_TOPIC_EVIDENCE.get(item["type"], "topic")
+    everyday_english = evidence == "topic" and _needs_everyday_english(item.get("topic"), level)
+    if everyday_english and _SOFTWARE_JARGON.search(json.dumps(list(visible.values()), ensure_ascii=False)):
+        return _reject("Use a familiar everyday situation and replace specialist software terms with common words.")
     if not settings.EXERCISE_REVIEW_ENABLED:
         return item
-    visible = {key: value for key, value in item.items() if key != "token"}
     key = tokens.unseal(item["token"]) if item.get("token") else {}
-    evidence = _NON_TOPIC_EVIDENCE.get(item["type"], "topic")
     objective = _variation_clause(item.get("topic"), level) if evidence == "topic" else ""
     # A blueprint proves only its slot key. The surrounding sentence is still model-authored:
     # e.g. "I wait here for an hour now" has a right article and wrong English. Review that too.
@@ -176,7 +187,11 @@ async def _review_exercise(item: dict[str, Any], level: str | None) -> dict[str,
         "B2/C1 reject an elementary a/an vowel-sound or in/on/at day/time lookup decorated with "
         "longer words. Accept legitimate dependent-preposition, idiom, article or vocabulary "
         "distinctions without demanding an artificially exact B2-versus-C1 boundary. Never reject "
-        "a correct task solely because you would prefer a harder one. For advanced listening, "
+        "a correct task solely because you would prefer a harder one. "
+        + ("In this beginner grammar drill, reject specialist terms in the sentence, cue or choices "
+           "even when the target grammar is simple. Common workplace situations in plain English "
+           "are fine, for example a team meeting or an email. " if everyday_english else "")
+        + "For advanced listening, "
         "require interpretation of an implication/attitude rather than an elementary fact lookup; "
         "a correct answer may naturally paraphrase the inferred meaning. "
         "If valid=false give one concise, concrete repair instruction in reason; otherwise reason "
@@ -428,7 +443,6 @@ async def _gen_multiple_choice(topic: str, level: str | None = None, context: st
         "(make the distractors plausible and close in meaning at higher CEFR levels). "
         "'answer' is exactly one of the options (the correct one), and it must be the ONLY one that "
         "fits. " + decision +
-        "When a field/context is given, draw the example from it; otherwise use a clear everyday situation. "
         "Reply ONLY as JSON matching the schema.",
         level,
         context,
@@ -480,7 +494,6 @@ async def _gen_build_the_sentence(topic: str, level: str | None = None, context:
         "'distractors' is 1-2 extra WRONG word tiles: broken forms of words already in the sentence "
         "(wrong tense, wrong number, wrong article — e.g. 'goes' when the sentence uses 'go'). Each "
         "must NOT fit anywhere in the sentence and must never be a correct alternative. "
-        "Draw the example from the learner's field when one is given; otherwise a clear everyday situation. "
         "Reply ONLY as JSON.",
         level,
         context,
@@ -682,7 +695,7 @@ async def _gen_free_text(topic: str, level: str | None = None, context: str | No
         _retry_clause(retry_note)
         + f"Create ONE short 'fill the gap' exercise focused on: {topic}.\n"
         "'text' is a single sentence with a blank shown as '___' that the learner types the missing "
-        "word(s) into. Use an example from the learner's field when given, else everyday. Reply ONLY as JSON.",
+        "word(s) into. Reply ONLY as JSON.",
         level,
         context,
         mistakes,
@@ -707,7 +720,7 @@ async def _gen_odd_one_out(topic: str, level: str | None = None, context: str | 
         "'criterion' is a short instruction naming the grouping rule, without identifying the odd "
         "option or quoting any options. 'reason' briefly explains why the odd item breaks that "
         "criterion, for display after checking the answer. Keep items under 4 words each. "
-        "Flavor it with the learner's field when given, else everyday. Reply ONLY as JSON matching the schema.",
+        "Reply ONLY as JSON matching the schema.",
         level,
         context,
         mistakes,
@@ -754,9 +767,9 @@ async def _gen_multiple_blanks(topic: str, level: str | None = None, context: st
         "WRONG in that sentence, never a second word that also fits. So the options for a blank are "
         "forms of the SAME word ('fix' / 'fixes' / 'fixing'), members of ONE closed class "
         "('in' / 'on' / 'at', 'a' / 'the', 'was' / 'were'), or the SAME words in a different order "
-        "('scary large' / 'large scary'). NEVER two interchangeable content words ('code' / 'server') "
+        "('scary large' / 'large scary'). NEVER two interchangeable content words ('pen' / 'book') "
         "and never two interchangeable adverbs ('often' / 'always') — those have no knowable answer. "
-        "Use the learner's field when given, else everyday. Reply ONLY as JSON.",
+        "Reply ONLY as JSON.",
         level,
         context,
         mistakes,
@@ -891,8 +904,7 @@ async def _gen_transform_the_sentence(topic: str, level: str | None = None, cont
         "'source' is a correct English sentence. 'target' is the SINGLE correct result of applying the "
         "instruction to the source — there must be exactly one natural answer, and it must differ from "
         "the source. The 'source' and 'target' sentences are ALWAYS in English regardless of the "
-        "instruction's language. Draw the example from the learner's field when one is given; otherwise "
-        "a clear everyday situation. Reply ONLY as JSON."
+        "instruction's language. Reply ONLY as JSON."
         + (" In Russian use the standard terms, e.g. «Перепишите как условное предложение "
            "третьего типа», «Используйте пассивный залог»." if instr_lang == "Russian" else ""),
         level,
@@ -1076,7 +1088,6 @@ async def _gen_from_blueprint(topic: str, level: str | None = None, context: str
         f"The sentence MUST contain the exact phrase \"{bp.phrase}\", spelled exactly like that and "
         "used only once. Keep the phrase in the middle or at the end — never start the sentence with "
         "it. Write a plain statement of 6 to 12 words, ending with a period. "
-        "Set it in the learner's field when one is given, otherwise a clear everyday situation. "
         "Reply ONLY as JSON.",
         level,
         context,

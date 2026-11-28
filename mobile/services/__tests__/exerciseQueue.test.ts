@@ -182,6 +182,27 @@ describe("createExerciseQueue", () => {
 });
 
 describe("adaptive revision boundaries", () => {
+  it("drops a scheduled prefetch retry when the on-demand request supplies that card", async () => {
+    jest.useFakeTimers();
+    const fetch = jest.fn()
+      .mockRejectedValueOnce(new Error("background error"))
+      .mockResolvedValueOnce(fakeExercise(1));
+    const q = createExerciseQueue({
+      selectParams: () => PARAMS, fetch, size: 1, prefetchOnServe: false, retryDelayMs: 1500,
+    });
+    try {
+      q.prefetch();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(await q.next()).toEqual(fakeExercise(1));
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(q.readyCount()).toBe(0);
+    } finally {
+      q.dispose();
+      jest.useRealTimers();
+    }
+  });
+
   it("reuses pending feedback-time prefetch when Next is tapped quickly", async () => {
     const d = deferredFetcher();
     const q = createExerciseQueue({ selectParams: () => PARAMS, fetch: d.fetch, prefetchOnServe: false });

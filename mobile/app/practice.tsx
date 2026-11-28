@@ -48,6 +48,7 @@ import { recordLessonFinished } from "../store/registerWall";
 import { recordJourneySession, loadJourney, stageFromGoals, STAGE_GOAL } from "../store/journey";
 
 const SESSION_LEN = 10;
+const STARTER_TOPICS = new Set(["word order", "articles", "prepositions"]);
 
 export default function PracticeScreen() {
   const scope = useAccountScope();
@@ -84,6 +85,8 @@ export default function PracticeScreen() {
     useExerciseCheck();
   const params = useLocalSearchParams<{ topic?: string }>();
   const routeTopic = typeof params.topic === "string" ? params.topic : undefined;
+  const routeTopicRef = useRef(routeTopic);
+  routeTopicRef.current = routeTopic;
   // A mid-session topic swerve outranks the route's drilled topic: selectNext lets forcedTopic win
   // unconditionally, so without this override "switch topic" silently never applied in a drilled
   // session. undefined = untouched (follow the route), string = re-drilled onto that topic,
@@ -117,6 +120,8 @@ export default function PracticeScreen() {
   // "Just now" swerve overlay: tweaks the live queue without persisting (the persisted slice lives in
   // progress.steering). Merged on top of it per fetch so a session nudge layers over the saved one.
   const sessionSteeringRef = useRef<Steering | null>(null);
+  const firstCardPending = useRef(true);
+  const selectionRevision = useRef(0);
   const queueRef = useRef<ExerciseQueue | null>(null);
   const queueScopeRef = useRef(scope);
   if (queueRef.current === null || queueScopeRef.current !== scope) {
@@ -134,11 +139,14 @@ export default function PracticeScreen() {
       selectParams: () => {
         const steering = mergeSteering(progressRef.current.steering, sessionSteeringRef.current ?? DEFAULT_STEERING);
         const { topic, cefr, type } = selectNext(progressRef.current, forcedTopicRef.current, steering);
+        const beginnerStart = firstCardPending.current && (cefr === "A1" || cefr === "A2");
+        const useStarterFormat = beginnerStart && STARTER_TOPICS.has(topic) && Object.keys(steering.formatPrefs).length === 0;
         return {
           topic,
           level: cefr,
-          type,
+          type: useStarterFormat ? "multiple-choice" : type,
           practice_index: progressRef.current.topics[topic]?.attempts ?? 0,
+          ...(beginnerStart ? { practice_start: true } : {}),
           context: buildContext(progressRef.current.profile, undefined, journeyGoalRef.current),
           mistakes: mistakeHintsForTopic(mistakesRef.current, topic),
         };
@@ -175,11 +183,14 @@ export default function PracticeScreen() {
   const loadingRef = useRef<{ queue: ExerciseQueue; topic: string | undefined } | null>(null);
   const loadExercise = useCallback(async () => {
     const queue = queueRef.current!;
-    if (!isCurrentAccountScope(scope) || submitting.current) return;
+    if (!isCurrentAccountScope(scope) || mountedTracker.current !== sessionTracker
+      || routeTopicRef.current !== routeTopic || submitting.current) return;
     if (loadingRef.current?.queue === queue && loadingRef.current.topic === routeTopic) return;
     const request = { queue, topic: routeTopic };
+    selectionRevision.current++;
     loadingRef.current = request;
-    const current = () => loadingRef.current === request && isCurrentAccountScope(scope) && mountedTracker.current === sessionTracker;
+    const current = () => loadingRef.current === request && routeTopicRef.current === routeTopic
+      && isCurrentAccountScope(scope) && mountedTracker.current === sessionTracker;
     setLoading(true);
     setLoadError(null);
     setGated(false);
@@ -195,6 +206,7 @@ export default function PracticeScreen() {
       mistakesRef.current = list;
       const next = await queue.next();
       if (!current()) return;
+      firstCardPending.current = false;
       setExercise(next);
       setRound((r) => r + 1);
     } catch (e) {
@@ -222,6 +234,7 @@ export default function PracticeScreen() {
     openedRoute.current = { queue, topic: routeTopic };
     // An explicit route change invalidates the old request. A render or progress hydration does not.
     if (previous?.queue === queue) queue.clear();
+    forcedTopicRef.current = routeTopic;
     setSteeredTopic(undefined);
     void loadExercise();
   }, [routeTopic, loadExercise]);
@@ -254,6 +267,7 @@ export default function PracticeScreen() {
         forcedTopicRef.current = undefined;
         setSteeredTopic(null);
       }
+      selectionRevision.current++;
       queueRef.current!.clear();
       if (!result) void loadExercise();
     },
@@ -279,13 +293,27 @@ export default function PracticeScreen() {
   }
 
   async function onCheck() {
-    if (!exercise || response === null || checking || submitting.current || result) return;
+    if (!exercise || response === null || checking || submitting.current || result || routeTopicRef.current !== routeTopic) return;
+    const queue = queueRef.current!;
+    const revision = selectionRevision.current;
+    const currentSelection = () => queueRef.current === queue && selectionRevision.current === revision
+      && routeTopicRef.current === routeTopic && isCurrentAccountScope(scope)
+      && mountedTracker.current === sessionTracker;
     submitting.current = true;
     try {
       const res = await check(exercise, response, runShake, responseDisplay);
       if (!res || !isCurrentAccountScope(scope) || mountedTracker.current !== sessionTracker) return;
       if (res.progressAfter) progressRef.current = res.progressAfter;
-      trackerRef.current?.tracker.recordGraded(exercise);
+      sessionTracker.recordGraded(exercise);
+      if (solved + 1 < SESSION_LEN && currentSelection()) {
+        // A bound session advances its ordinal only when the current grade is recorded.
+        // The owner-scoped read waits behind the storage write for a wrong answer.
+        void loadMistakes(scope).then((list) => {
+          if (!currentSelection()) return;
+          mistakesRef.current = list;
+          queue.prefetch();
+        });
+      }
       setSolved((s) => s + 1);
       if (res.correct) setSessionCorrect((c) => c + 1);
       setSessionXp((n) => n + (res.xpEarned ?? 0));
