@@ -31,7 +31,8 @@ class ExerciseIn(BaseModel):
     mistakes: list[str] = Field(default_factory=list, max_length=5)
     lang: Optional[str] = Field(default=None, max_length=8)  # learner UI language for LLM-generated task instructions (transform-the-sentence)
     practice_index: Optional[int] = Field(default=None, ge=0, le=1_000_000_000)
-    practice_start: bool = False  # Prefer a matching authored first card in ordinary practice.
+    # A beginner ordinary-practice request sets true for the first card, false for later cards.
+    practice_start: Optional[bool] = None
     assessment: bool = False  # Require the declared topic, format and level without history hints.
     learning_session_id: Optional[UUID] = None
     learning_item: Optional[int] = Field(default=None, ge=0, le=9)

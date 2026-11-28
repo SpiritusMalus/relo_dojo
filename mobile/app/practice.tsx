@@ -139,14 +139,16 @@ export default function PracticeScreen() {
       selectParams: () => {
         const steering = mergeSteering(progressRef.current.steering, sessionSteeringRef.current ?? DEFAULT_STEERING);
         const { topic, cefr, type } = selectNext(progressRef.current, forcedTopicRef.current, steering);
-        const beginnerStart = firstCardPending.current && (cefr === "A1" || cefr === "A2");
-        const useStarterFormat = beginnerStart && STARTER_TOPICS.has(topic) && Object.keys(steering.formatPrefs).length === 0;
+        const beginner = cefr === "A1" || cefr === "A2";
+        const useStarterFormat = beginner && firstCardPending.current
+          && STARTER_TOPICS.has(topic) && Object.keys(steering.formatPrefs).length === 0;
         return {
           topic,
           level: cefr,
           type: useStarterFormat ? "multiple-choice" : type,
           practice_index: progressRef.current.topics[topic]?.attempts ?? 0,
-          ...(beginnerStart ? { practice_start: true } : {}),
+          // False enables the bounded next-card generation in ordinary beginner practice.
+          ...(beginner ? { practice_start: firstCardPending.current } : {}),
           context: buildContext(progressRef.current.profile, undefined, journeyGoalRef.current),
           mistakes: mistakeHintsForTopic(mistakesRef.current, topic),
         };

@@ -47,6 +47,54 @@ async def test_eligible_timeout_uses_exact_assessment_or_practice_bank(monkeypat
         await gen.generate_exercise("articles", "C1", "match-pairs", assessment=True)
 
 
+async def test_slow_beginner_generation_returns_a_matching_card_at_the_short_deadline(monkeypatch):
+    monkeypatch.setattr(settings, "EXERCISE_CURATED_FALLBACK_ENABLED", True)
+    monkeypatch.setattr(settings, "EXERCISE_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(settings, "EXERCISE_BEGINNER_BUDGET_S", 0.005)
+    cancelled = asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        try:
+            await asyncio.sleep(10)
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(gen, "_generate_exercise", slow)
+    item = await gen.generate_exercise("word order", "A2", "build-the-sentence", practice_index=2, fast_practice=True)
+    assert cancelled.is_set()
+    assert (item["type"], item["topic"], item["level"], item["source"]) == (
+        "build-the-sentence", "word order", "A2", "curated",
+    )
+    assert "When does the shop open?" == tokens.unseal(item["token"])["sentence"]
+
+
+@pytest.mark.parametrize(("topic", "level", "kind", "assessment", "enabled", "fast_practice"), [
+    ("word order", "A2", "build-the-sentence", True, True, True),
+    ("word order", "B1", "build-the-sentence", False, True, True),
+    ("word order", "A2", "listen-and-answer", False, True, True),
+    ("word order", "A2", "build-the-sentence", False, False, True),
+    ("word order", "A2", "build-the-sentence", False, True, False),
+    ("articles", "A2", "match-pairs", False, True, True),
+])
+async def test_short_deadline_only_applies_with_a_suitable_beginner_practice_backup(
+    monkeypatch, topic, level, kind, assessment, enabled, fast_practice,
+):
+    monkeypatch.setattr(settings, "EXERCISE_CURATED_FALLBACK_ENABLED", enabled)
+    monkeypatch.setattr(settings, "EXERCISE_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(settings, "EXERCISE_BEGINNER_BUDGET_S", 0.001)
+
+    async def delayed(*args, **kwargs):
+        await asyncio.sleep(0.010)
+        return fake_item(topic)
+
+    monkeypatch.setattr(gen, "_generate_assessment" if assessment else "_generate_exercise", delayed)
+    expected = "curated" if (topic, kind) == ("articles", "match-pairs") else "generated"
+    item = await gen.generate_exercise(topic, level, kind, assessment=assessment, fast_practice=fast_practice)
+    assert item["source"] == expected
+    if expected == "curated":
+        assert (item["topic"], item["type"], item["level"]) == (topic, "multiple-choice", level)
+
+
 async def test_explicit_refusal_does_not_use_assessment_fallback(monkeypatch):
     monkeypatch.setattr(settings, "EXERCISE_CURATED_FALLBACK_ENABLED", True)
     monkeypatch.setattr(gen, "generate_json", AsyncMock(side_effect=LLMRefusedError("Provider refusal")))
@@ -75,6 +123,7 @@ async def test_assessment_payload_drops_historical_misses(monkeypatch):
     ), user=user, db=object())
     assert generate.await_args.kwargs["assessment"] is True
     assert generate.await_args.kwargs["mistakes"] == []
+    assert "fast_practice" not in generate.await_args.kwargs
     assert result.review_token and result.learning_bound is False
 
 
@@ -95,6 +144,7 @@ async def test_beginner_practice_start_uses_a_gradable_card_without_generation(m
 
 
 @pytest.mark.parametrize(("start", "level", "kind"), [
+    (None, "A2", "multiple-choice"),
     (False, "A2", "multiple-choice"),
     (True, "B1", "multiple-choice"),
     (True, "A2", "listen-and-answer"),
@@ -106,6 +156,7 @@ async def test_practice_starter_leaves_other_exercise_requests_to_generation(mon
         topic="word order", level=level, type=kind, practice_start=start,
     ), user=None, db=object())
     assert (generate.await_args.kwargs["level"], generate.await_args.kwargs["ex_type"]) == (level, kind)
+    assert generate.await_args.kwargs.get("fast_practice", False) is (start is not None)
 
 
 @pytest.mark.parametrize("verified", [False, True])

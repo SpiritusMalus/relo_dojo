@@ -123,7 +123,7 @@ it("opens with an easy card and reuses a single prepared next request after the 
   expect(mockRecordGraded.mock.invocationCallOrder[0]).toBeLessThan(mockFetch.mock.invocationCallOrder[1]);
   const next = mockFetch.mock.calls[1][0];
   expect(next).toMatchObject({ type: "build-the-sentence", practice_index: 1, mistakes: [missed.text] });
-  expect(next).not.toHaveProperty("practice_start");
+  expect(next).toHaveProperty("practice_start", false);
   expect(mockCard.exercise).toEqual(missed);
 
   const advance = button("action.next").props.onPress;
