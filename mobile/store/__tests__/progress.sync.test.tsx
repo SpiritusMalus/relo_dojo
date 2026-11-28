@@ -13,7 +13,6 @@ let mockReady = true;
 jest.mock("../auth", () => ({ useAuth: () => ({ token: mockToken, ready: mockReady }) }));
 jest.mock("../wallet", () => ({ useWallet: () => ({ freezes: 0, ready: false, spend: jest.fn() }) }));
 jest.mock("../registerWall", () => ({ resetWall: jest.fn(async () => {}) }));
-jest.mock("../guestLimit", () => ({ resetGuestLimit: jest.fn(async () => {}) }));
 jest.mock("../journey", () => ({ resetJourney: jest.fn(async () => {}) }));
 jest.mock("../reviewHook", () => ({ resetReviewHook: jest.fn(async () => {}) }));
 

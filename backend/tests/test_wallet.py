@@ -173,9 +173,10 @@ async def test_spend_success_commits_and_refreshes():
     assert db.refreshed
 
 
-async def test_extra_pack_raises_today_headroom():
+async def test_extra_pack_raises_today_headroom(monkeypatch):
     from app.services.gating import _utc_day
 
+    monkeypatch.setattr(settings, "EXERCISE_QUOTAS_ENABLED", True)
     db = _FakeDB(rowcount=1)
     user = _user()
     await wallet.spend(user, db, "extra_pack", 1)
@@ -184,9 +185,10 @@ async def test_extra_pack_raises_today_headroom():
     assert db.commits == 1
 
 
-async def test_promo_items_resolve():
+async def test_promo_items_resolve(monkeypatch):
     from app.services.gating import _utc_day
 
+    monkeypatch.setattr(settings, "EXERCISE_QUOTAS_ENABLED", True)
     db = _FakeDB(rowcount=1)
     user = _user()
     await wallet.spend(user, db, "omamori_promo", 1)  # half-price charm: just must not 400
@@ -200,13 +202,27 @@ async def test_promo_items_resolve():
     assert u2.starter_used == -settings.EXTRA_PACK_SIZE * 2
 
 
-async def test_extra_pack_insufficient_koku_is_409():
+async def test_extra_pack_insufficient_koku_is_409(monkeypatch):
+    monkeypatch.setattr(settings, "EXERCISE_QUOTAS_ENABLED", True)
     db = _FakeDB(rowcount=0)
     user = _user()
     with pytest.raises(Exception) as exc:
         await wallet.spend(user, db, "extra_pack", 1)
     assert getattr(exc.value, "status_code", None) == 409
     assert user.starter_used == 0  # quota untouched when the debit fails
+
+
+@pytest.mark.parametrize("item", ["extra_pack", "extra_pack_promo"])
+async def test_extra_pack_cannot_debit_koku_when_exercises_are_unlimited(monkeypatch, item):
+    monkeypatch.setattr(settings, "EXERCISE_QUOTAS_ENABLED", False)
+    user = _user()
+    user.coins = 500
+
+    with pytest.raises(Exception) as exc:
+        await wallet.spend(user, object(), item, 1)
+
+    assert getattr(exc.value, "status_code", None) == 409
+    assert (user.coins, user.starter_used) == (500, 0)
 
 
 async def test_streak_repair_charges_price_scaled_by_lost_streak():

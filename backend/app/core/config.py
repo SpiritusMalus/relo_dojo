@@ -121,12 +121,6 @@ class Settings(BaseSettings):
     # link is {APP_BASE_URL}/auth/verify?token=...; empty in dev → we log the link instead of erroring.
     APP_BASE_URL: str = ""
     VERIFY_TOKEN_EXPIRE_H: int = 24  # verification link lifetime, hours
-    # Server-side daily exercise cap for an UNVERIFIED account (the "starter"). Kept equal to
-    # FREE_DAILY_LIMIT so signing up is never a downgrade from the guest allowance (guests get
-    # FREE_DAILY_LIMIT, mirrored client-side in store/guestLimit.ts). Email verification activates
-    # the account but does not change the daily cap. All content (stories included) is open to
-    # everyone regardless of verification — see services/access.py. 0 = unverified get no exercises.
-    STARTER_DAILY_LIMIT: int = 20
     EMAIL_FROM: str = "dojo@relodojo.app"
     EMAIL_FROM_NAME: str = "Relo Dojo"
     # SMTP transport. If SMTP_HOST is empty, email sending is disabled and the link is logged (dev).
@@ -138,9 +132,11 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
     SMTP_SSL: bool = False  # True → implicit TLS (port 465); False → STARTTLS (port 587)
 
-    # Daily exercise cap for VERIFIED free accounts (premium = unlimited). The squeeze point of the
-    # free tier: hitting it at peak motivation is what sells extra packs and Black Belt.
+    # Account exercise quotas are suspended during the free release. Request rate limits above
+    # apply independently. Retain the legacy caps and counter fields for compatible deployments.
+    EXERCISE_QUOTAS_ENABLED: bool = False
     FREE_DAILY_LIMIT: int = 20
+    STARTER_DAILY_LIMIT: int = 20
     # Additive My Dojo capability; enable only after the compatible migration is deployed.
     DOJO_ENABLED: bool = False
 

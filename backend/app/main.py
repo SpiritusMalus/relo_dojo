@@ -264,11 +264,7 @@ async def exercise(
     db: AsyncSession = Depends(get_db),
     request: Request = None,
 ) -> ExerciseOut:
-    """Adaptive exercise. Daily quota is server-enforced per tier: unverified = starter,
-    verified free = FREE_DAILY_LIMIT, premium/anonymous = unmetered."""
-    # Reject a capped caller up front (cheap, read-only) so we never spend an LLM call on a request
-    # that can't be served; meter only AFTER a successful generation, so a 503 / retried generation
-    # never burns the user's daily quota.
+    """Generate an adaptive exercise."""
     if payload.assessment and not valid_assessment_spec(payload.topic, payload.level, payload.type):
         raise HTTPException(422, detail={
             "code": "invalid_assessment_spec", "message": "Choose a supported topic, format and level.",

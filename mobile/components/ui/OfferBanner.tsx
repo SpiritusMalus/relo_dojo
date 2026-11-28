@@ -25,7 +25,7 @@ import Txt from "./Txt";
 export default function OfferBanner() {
   const t = useTheme();
   const { t: tr } = useI18n();
-  const { coins, spend, refresh } = useWallet();
+  const { coins, leftToday, spend, refresh } = useWallet();
   const [state, setState] = useState<OfferState>({});
   const [nowMs, setNowMs] = useState(Date.now());
   const [busy, setBusy] = useState(false);
@@ -49,9 +49,8 @@ export default function OfferBanner() {
     }, [current])
   );
 
-  // Pick the active offer (limit48 outranks starter24 — it's the fresher pain).
   const id: OfferId | undefined = (["limit48", "starter24"] as const).find((k) =>
-    offerActive(state[k], new Date(nowMs))
+    (k !== "limit48" || leftToday !== null) && offerActive(state[k], new Date(nowMs))
   );
 
   // Tick the clock only while a banner is visible.

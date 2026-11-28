@@ -77,6 +77,25 @@ async def test_assessment_payload_drops_historical_misses(monkeypatch):
     assert result.review_token and result.learning_bound is False
 
 
+@pytest.mark.parametrize("verified", [False, True])
+async def test_exhausted_account_can_prepare_exercise_without_writing_quota(monkeypatch, verified):
+    day = main.gating._utc_day()
+    user = SimpleNamespace(
+        id="fixture-user", pd_consent_at=None, is_premium=False, is_verified=verified,
+        starter_day=day, starter_used=100,
+    )
+    monkeypatch.setattr(settings, "EXERCISE_QUOTAS_ENABLED", False)
+    generate = AsyncMock(return_value=fake_item())
+    monkeypatch.setattr(main.grammar, "generate_exercise", generate)
+
+    result = await main.exercise(ExerciseIn(topic="word order", level="A2"), user=user, db=object())
+
+    assert result.review_token and result.topic == "word order"
+    generate.assert_awaited_once()
+    assert main.gating.left_today(user) is None
+    assert (user.starter_day, user.starter_used) == (day, 100)
+
+
 async def test_disconnected_exercise_cancels_generation_before_quota(monkeypatch):
     disconnected = asyncio.Event()
     started = asyncio.Event()
