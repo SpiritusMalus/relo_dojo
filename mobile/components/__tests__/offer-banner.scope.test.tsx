@@ -6,8 +6,11 @@ import { captureAccountScope, setAccountToken } from "../../store/accountScope";
 
 const mockSpend = jest.fn(async () => {});
 const mockRefresh = jest.fn(async () => {});
+let mockLeftToday: number | null;
 jest.mock("../../store/offers", () => ({ ...jest.requireActual("../../store/offers"), loadOffers: jest.fn(), markOffer: jest.fn() }));
-jest.mock("../../store/wallet", () => ({ useWallet: () => ({ coins: 100, spend: mockSpend, refresh: mockRefresh }) }));
+jest.mock("../../store/wallet", () => ({
+  useWallet: () => ({ coins: 100, leftToday: mockLeftToday, spend: mockSpend, refresh: mockRefresh }),
+}));
 jest.mock("../../store/i18n", () => ({ useI18n: () => ({ t: (key: string) => key, lang: "en" }) }));
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => require("react").useEffect(callback, [callback]) }));
 jest.mock("../../theme/theme", () => ({
@@ -28,6 +31,7 @@ function buy() { return screen!.root.findAll((node) => node.type === Button)[0].
 function dismiss() { return screen!.root.findAll((node) => node.props.accessibilityLabel === "Dismiss offer")[0].props.onPress; }
 beforeEach(() => {
   jest.clearAllMocks();
+  mockLeftToday = 0;
   setAccountToken(token("a"));
   live = { starter24: { expiresAt: new Date(Date.now() + 60_000).toISOString() } };
   jest.mocked(loadOffers).mockResolvedValue(live);
@@ -49,6 +53,16 @@ it("a current A redemption marks only after spend and forwards A's captured scop
   expect(markOffer).toHaveBeenCalledWith("starter24", { redeemed: true }, a);
   expect(mockRefresh).toHaveBeenCalledTimes(1);
   expect(screen!.toJSON()).toBeNull();
+});
+
+it("shows the charm offer when an exercise pack would add to an unlimited allowance", async () => {
+  mockLeftToday = null;
+  jest.mocked(loadOffers).mockResolvedValue({
+    ...live, limit48: { expiresAt: new Date(Date.now() + 60_000).toISOString() },
+  });
+  await render();
+  await act(async () => { await buy()(); });
+  expect(mockSpend).toHaveBeenCalledWith("omamori_promo");
 });
 
 it("A's delayed spend cannot mark the device offer or refresh B", async () => {
