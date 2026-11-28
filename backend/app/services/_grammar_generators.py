@@ -1194,6 +1194,17 @@ def valid_assessment_spec(topic: str | None, level: str | None, ex_type: str | N
     )
 
 
+def _beginner_backup(topic: str, level: str, ex_type: str | None, index: int, lang: str | None) -> dict[str, Any] | None:
+    if not _needs_everyday_english(topic, level) or ex_type not in _ENABLED_TYPES or ex_type in _NON_TOPIC_EVIDENCE:
+        return None
+    from .curated_fallback import build_practice_starter
+
+    kind = _FORMAT_REPLACEMENTS.get((topic, ex_type), ex_type)
+    return build_practice_starter(topic, level, kind, index, lang=lang) or build_practice_starter(
+        topic, level, "multiple-choice", index, lang=lang,
+    )
+
+
 async def _generate_assessment(
     topic: str, level: str, ex_type: str, context: str | None, lang: str | None,
 ) -> dict[str, Any]:
@@ -1359,7 +1370,7 @@ async def _generate_exercise(
 async def generate_exercise(
     topic: str | None = None, level: str | None = None, ex_type: str | None = None,
     context: str | None = None, mistakes: list[str] | None = None, lang: str | None = None,
-    practice_index: int | None = None, *, assessment: bool = False,
+    practice_index: int | None = None, *, assessment: bool = False, fast_practice: bool = False,
 ) -> dict[str, Any]:
     """Run generation and review with a deadline and a local fallback of suitable scope."""
     from .curated_fallback import build_fallback
@@ -1368,10 +1379,17 @@ async def generate_exercise(
         raise ValueError("Assessment requires a supported topic, format and level.")
     selected_topic = topic if topic in _TOPIC_NAMES else pick_topic()
     selected_level = _cefr(level)
-    marker = _practice_index.set(practice_index if practice_index is not None else random.randrange(1_000_000))
+    index = practice_index if practice_index is not None else random.randrange(1_000_000)
+    marker = _practice_index.set(index)
     try:
+        backup = None
+        if fast_practice and not assessment and settings.EXERCISE_CURATED_FALLBACK_ENABLED:
+            backup = _beginner_backup(selected_topic, selected_level, ex_type, index, lang)
+        budget = settings.EXERCISE_TIMEOUT_S
+        if backup is not None:
+            budget = min(budget, settings.EXERCISE_BEGINNER_BUDGET_S)
         try:
-            async with asyncio.timeout(settings.EXERCISE_TIMEOUT_S):
+            async with asyncio.timeout(budget):
                 if assessment:
                     item = await _generate_assessment(selected_topic, selected_level, ex_type, context, lang)
                 else:
@@ -1386,7 +1404,7 @@ async def generate_exercise(
                         selected_topic, selected_level, _practice_index.get(), exact_type=ex_type, lang=lang,
                     )
                 elif ex_type not in _NON_TOPIC_EVIDENCE:
-                    item = build_fallback(selected_topic, selected_level, _practice_index.get())
+                    item = backup or build_fallback(selected_topic, selected_level, index)
             if item is None:
                 if assessment:
                     raise AssessmentUnavailable("An exercise in the required format and level is temporarily unavailable.") from exc

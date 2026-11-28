@@ -69,8 +69,9 @@ class Settings(BaseSettings):
     # The smart tier can use a separately evaluated reviewer; failed reviews feed the retry prompt.
     EXERCISE_REVIEW_ENABLED: bool = True
     EXERCISE_REPAIR_ENABLED: bool = True  # one stronger checked MC attempt after validation failures
-    EXERCISE_CURATED_FALLBACK_ENABLED: bool = True  # authored safety net only after a checked repair fails
+    EXERCISE_CURATED_FALLBACK_ENABLED: bool = True
     EXERCISE_TIMEOUT_S: float = 60.0  # entire generation + review + retry budget
+    EXERCISE_BEGINNER_BUDGET_S: float = 6.0  # when an exact-level authored grammar item is ready
     CHECK_TEMPERATURE: float = 0.2
 
     # --- Interactive-exercise token sealing (Phase 2.5) ---

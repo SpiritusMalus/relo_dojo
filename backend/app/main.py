@@ -320,6 +320,8 @@ async def _generate_adaptive_exercise(payload: ExerciseIn, user: User | None, db
             mistakes = miss_log.merge_hints(mistakes, server_hints, cap=grammar.MAX_MISTAKE_HINTS)
     try:
         mode = {"assessment": True} if payload.assessment else {}
+        if payload.practice_start is not None and not payload.assessment:
+            mode["fast_practice"] = True
         return await _generate_while_connected(request, grammar.generate_exercise(
             topic=payload.topic,
             level=payload.level,
