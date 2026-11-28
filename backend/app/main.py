@@ -83,6 +83,7 @@ from .schemas import (
 from .services import ads, analytics, chapters, content, dojo, gating, grammar, http_client, learner_profile, miss_log, rewards, stories, tokens
 from .services import wallet as wallet_service
 from .services._grammar_generators import AssessmentUnavailable, valid_assessment_spec
+from .services.curated_fallback import build_practice_starter
 from .services.llm import LLMError as OllamaError  # one exception across providers
 from .services.llm import generate_stream as llm_generate_stream
 
@@ -272,6 +273,23 @@ async def exercise(
     await _verify_request_connected(request)
     await dojo.prepare_issue(user, db, payload.learning_session_id, payload.learning_item)
     gating.ensure_daily_quota(user)
+    data = None
+    if payload.practice_start and not payload.assessment and payload.learning_item in (None, 0):
+        data = build_practice_starter(payload.topic, payload.level, payload.type, payload.practice_index, lang=payload.lang)
+    if data is None:
+        data = await _generate_adaptive_exercise(payload, user, db, request)
+    await _verify_request_connected(request)
+    bound = payload.learning_session_id is not None and settings.DOJO_ENABLED
+    if bound:
+        data = await dojo.bind_exercise(user, db, payload.learning_session_id, payload.learning_item, data, payload.lang)
+    data["learning_bound"] = bound
+    exercise_out = ExerciseOut(**tokens.attach_review_token(data, *_review_identity(user, request)))
+    await _verify_request_connected(request)
+    await gating.consume_daily_exercise(user, db)
+    return exercise_out
+
+
+async def _generate_adaptive_exercise(payload: ExerciseIn, user: User | None, db: AsyncSession, request: Request | None) -> dict:
     # "About my life": when the client didn't supply a context, compose one from the learner's OWN
     # server-side profile (goal / field / interests + weak-spot summary) so generation quietly leans
     # toward their world — the rich memory already exists, it just never reached /exercise. A
@@ -302,7 +320,7 @@ async def exercise(
             mistakes = miss_log.merge_hints(mistakes, server_hints, cap=grammar.MAX_MISTAKE_HINTS)
     try:
         mode = {"assessment": True} if payload.assessment else {}
-        data = await _generate_while_connected(request, grammar.generate_exercise(
+        return await _generate_while_connected(request, grammar.generate_exercise(
             topic=payload.topic,
             level=payload.level,
             ex_type=payload.type,
@@ -316,15 +334,6 @@ async def exercise(
         raise HTTPException(503, detail={"code": "assessment_unavailable", "message": str(exc)}) from exc
     except OllamaError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    await _verify_request_connected(request)
-    bound = payload.learning_session_id is not None and settings.DOJO_ENABLED
-    if bound:
-        data = await dojo.bind_exercise(user, db, payload.learning_session_id, payload.learning_item, data, payload.lang)
-    data["learning_bound"] = bound
-    exercise_out = ExerciseOut(**tokens.attach_review_token(data, *_review_identity(user, request)))
-    await _verify_request_connected(request)
-    await gating.consume_daily_exercise(user, db)
-    return exercise_out
 
 
 _STORY_RESUME_SECONDS = 2 * 60 * 60

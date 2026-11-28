@@ -4,7 +4,7 @@
 import { ApiError, getExercise, type Exercise } from "./api";
 import { captureAccountScope, isCurrentAccountScope, subscribeAccountScope } from "../store/accountScope";
 
-export type FetchParams = { topic: string; level: string; type: string; context: string; mistakes?: string[]; practice_index?: number; assessment?: boolean };
+export type FetchParams = { topic: string; level: string; type: string; context: string; mistakes?: string[]; practice_index?: number; practice_start?: boolean; assessment?: boolean };
 
 export type QueueDeps = {
   selectParams: () => FetchParams;
@@ -51,6 +51,11 @@ export function createExerciseQueue(deps: QueueDeps): ExerciseQueue {
     waiters.clear();
   }
 
+  function cancelPrefetchRetries(): void {
+    for (const timer of retryTimers) clearTimeout(timer);
+    retryTimers.clear();
+  }
+
   function dropWork(): void {
     gen++;
     ready = [];
@@ -58,8 +63,7 @@ export function createExerciseQueue(deps: QueueDeps): ExerciseQueue {
     controllers.clear();
     // Old fetch finalizers must not consume the new generation's slots.
     inFlight = 0;
-    for (const timer of retryTimers) clearTimeout(timer);
-    retryTimers.clear();
+    cancelPrefetchRetries();
     wakeWaiters();
   }
 
@@ -171,6 +175,8 @@ export function createExerciseQueue(deps: QueueDeps): ExerciseQueue {
         continue;
       }
       const myGen = gen;
+      // This foreground request replaces a failed prefetch for the same slot.
+      cancelPrefetchRetries();
       try {
         const ex = await fetchOwned(deps.selectParams());
         // Steering/model changed while this slow request was running: fetch the current spec.

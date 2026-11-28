@@ -12,7 +12,7 @@ from typing import Any
 from contextvars import ContextVar
 
 from ._grammar_rules import rules_clause
-from ._lexical_bank import lexical_clause
+from ._lexical_bank import LEXICAL_BANKS, lexical_clause
 
 _practice_index: ContextVar[int | None] = ContextVar("practice_index", default=None)
 BUILD_CUE_INSTRUCTION = "Build the sentence that matches the cue."
@@ -169,8 +169,8 @@ def _strip_word(w: str) -> str:
 # CEFR difficulty guidance: (word cap, vocab/structure note, concrete few-shot example).
 # Small models honor a concrete example far better than an abstract instruction.
 CEFR_GUIDE: dict[str, tuple[int, str, str]] = {
-    "A1": (7, "Use very simple, high-frequency words and short simple sentences.", "I fixed the bug today."),
-    "A2": (9, "Use simple everyday vocabulary and short sentences.", "I fixed the bug in the login form."),
+    "A1": (7, "Use very simple, high-frequency words and short simple sentences.", "I go to school by bus."),
+    "A2": (9, "Use simple everyday vocabulary and short sentences.", "Does your sister play tennis on Sundays?"),
     "B1": (12, "Use intermediate vocabulary and moderately complex sentences.", "If the test fails, the pipeline stops the deploy."),
     "B2": (16, "Use upper-intermediate vocabulary and sentences with subordinate clauses.", "Although the cache was stale, the service kept returning old data for a while."),
     "C1": (22, "Use advanced vocabulary, idioms, and complex multi-clause sentences.", "Had we monitored the queue more closely, we would have caught the backlog before it cascaded."),
@@ -184,6 +184,10 @@ def _cefr(level: str | None) -> str:
 
 def _max_words(level: str | None) -> int:
     return CEFR_GUIDE.get(_cefr(level), CEFR_GUIDE["B1"])[0]
+
+
+def _needs_everyday_english(topic: str | None, level: str | None) -> bool:
+    return bool(topic and topic not in LEXICAL_BANKS and _cefr(level) in {"A1", "A2"})
 
 
 def _level_clause(level: str | None) -> str:
@@ -246,6 +250,12 @@ SCENARIO = (
     "shift for a nurse, a deadline for a marketer, a bug for a developer); otherwise use a clear "
     "everyday situation. Add light humor when it fits naturally.\n"
 )
+BEGINNER_WORDING = (
+    "Use common everyday English in the full English sentence, choices and any English cues. The learner should "
+    "need only the target grammar and familiar words to solve it. A field can suggest a simple "
+    "setting such as a meeting, a shop or an email. Leave specialist terms out of the item. "
+    "Use past mistakes to choose the grammar point and write the new example with fresh everyday words.\n"
+)
 
 
 def _tutor_intro(
@@ -264,6 +274,7 @@ def _tutor_intro(
     # Word order has multiple competing objectives. Replace its old frequency-adverb anchor,
     # rather than asking the model to obey that anchor and a contradictory rotated objective.
     rule = "" if topic == "word order" and variation else rules_clause(topic, level)
+    everyday_english = _needs_everyday_english(topic, level)
     return (
         GUARDRAIL
         + "You are a precise English tutor writing ONE independently solvable exercise. "
@@ -275,14 +286,15 @@ def _tutor_intro(
         "requested topic and respect the learner's CEFR level, including vocabulary and grammar, "
         "not only sentence length. Rewrite any ambiguous item before returning JSON. "
         "Use pronouns or generic roles instead of named people; never include identifying personal "
-        "details. This synthetic learning content does not need personal names. "
-        "Tailor examples to the learner's field when one is given; otherwise use everyday English.\n"
+        "details. This synthetic learning content does not need personal names.\n"
+        + (BEGINNER_WORDING if everyday_english else
+           "Tailor examples to the learner's field when one is given; otherwise use everyday English.\n")
         + rule
         + lexical_clause(topic, level)
         + _level_clause(level)
         + variation
         + _context_clause(context)
         + _mistakes_clause(mistakes)
-        + (SCENARIO if scenario else "")
+        + (SCENARIO if scenario and not everyday_english else "")
         + extra
     )

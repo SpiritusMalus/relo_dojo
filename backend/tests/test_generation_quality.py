@@ -289,6 +289,67 @@ def test_practice_index_rotates_decision_and_replaces_frequency_anchor():
     assert first != second
 
 
+_TECHNICAL_WORD_ORDER = {
+    "text": "___ data directly to the cache?",
+    "options": ["Does write this service", "Does this service write",
+                "This service does write", "Writes this service"],
+    "answer": "Does this service write",
+}
+_EVERYDAY_WORD_ORDER = {
+    "text": "___ every Sunday?",
+    "options": ["Does your brother swim", "Does swim your brother",
+                "Do your brother swim", "Swims your brother"],
+    "answer": "Does your brother swim",
+}
+
+
+@pytest.mark.parametrize("assessment", [False, True])
+async def test_a2_word_order_replaces_software_jargon_before_semantic_review(monkeypatch, assessment):
+    monkeypatch.setattr(settings, "EXERCISE_REVIEW_ENABLED", True)
+    prompts = []
+    candidates = iter([_TECHNICAL_WORD_ORDER, _EVERYDAY_WORD_ORDER])
+    reviews = []
+
+    async def fake(prompt, schema, **kwargs):
+        if schema is gen.REVIEW_SCHEMA:
+            reviews.append(prompt)
+            return {"valid": True, "reason": ""}
+        prompts.append(prompt)
+        return next(candidates)
+
+    monkeypatch.setattr(gen, "generate_json", fake)
+    item = await gen.generate_exercise(
+        "word order", "A2", "multiple-choice", "Software development — backend",
+        ["Do you check the cache?"], practice_index=1, assessment=assessment,
+    )
+
+    assert "Software development" in prompts[0]
+    assert "Leave specialist terms out" in prompts[0]
+    assert "fixed the bug" not in prompts[0] and "bug for a developer" not in prompts[0]
+    assert "replace specialist software terms" in prompts[1]
+    assert len(reviews) == 1 and "every Sunday" in reviews[0]
+    assert "reject specialist terms" in reviews[0]
+    assert (item["type"], item["level"], item["text"]) == (
+        "multiple-choice", "A2", _EVERYDAY_WORD_ORDER["text"],
+    )
+    assert grade(tokens.unseal(item["token"]), _EVERYDAY_WORD_ORDER["answer"])["correct"]
+
+
+@pytest.mark.parametrize(("topic", "level", "item"), [
+    ("word order", "B1", _TECHNICAL_WORD_ORDER),
+    ("vocabulary", "A2", {"text": "A ___ (where a copy is kept for quick use) holds the file.",
+                         "options": ["cache", "cup", "door"], "answer": "cache"}),
+])
+async def test_beginner_guard_preserves_higher_bands_and_lexical_objectives(monkeypatch, topic, level, item):
+    async def fake(*args, **kwargs):
+        return item
+
+    monkeypatch.setattr(gen, "generate_json", fake)
+    result = await gen.generate_exercise(topic, level, "multiple-choice")
+
+    assert (result["topic"], result["level"], result["text"]) == (topic, level, item["text"])
+
+
 def test_progress_format_window_and_practice_request_are_bounded():
     from app.schemas import ExerciseIn
     assert ExerciseIn(practice_index=3).practice_index == 3

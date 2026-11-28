@@ -70,11 +70,42 @@ async def test_assessment_payload_drops_historical_misses(monkeypatch):
     generate = AsyncMock(return_value=fake_item())
     monkeypatch.setattr(main.grammar, "generate_exercise", generate)
     result = await main.exercise(ExerciseIn(
-        topic="word order", level="A2", type="build-the-sentence", assessment=True, mistakes=["old answer"],
+        topic="word order", level="A2", type="build-the-sentence", assessment=True,
+        practice_start=True, mistakes=["old answer"],
     ), user=user, db=object())
     assert generate.await_args.kwargs["assessment"] is True
     assert generate.await_args.kwargs["mistakes"] == []
     assert result.review_token and result.learning_bound is False
+
+
+async def test_beginner_practice_start_uses_a_gradable_card_without_generation(monkeypatch):
+    generate = AsyncMock(side_effect=AssertionError("starter made a model request"))
+    monkeypatch.setattr(main.grammar, "generate_exercise", generate)
+    monkeypatch.setattr(main.learner_profile, "get_data", AsyncMock(side_effect=AssertionError("profile read")))
+    user = SimpleNamespace(id="fixture-user", is_premium=False, pd_consent_at=True)
+    result = await main.exercise(ExerciseIn(
+        topic="word order", level="A2", type="multiple-choice", practice_start=True, practice_index=2,
+    ), user=user, db=object())
+    assert (result.source, result.topic, result.level, result.type, result.evidence_kind) == (
+        "curated", "word order", "A2", "multiple-choice", "topic",
+    )
+    assert result.text == "___ tennis on Sundays?" and result.review_token
+    assert main.grammar.grade(tokens.unseal(result.token), "Does your sister play")["correct"]
+    generate.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("start", "level", "kind"), [
+    (False, "A2", "multiple-choice"),
+    (True, "B1", "multiple-choice"),
+    (True, "A2", "listen-and-answer"),
+])
+async def test_practice_starter_leaves_other_exercise_requests_to_generation(monkeypatch, start, level, kind):
+    generate = AsyncMock(return_value=fake_item())
+    monkeypatch.setattr(main.grammar, "generate_exercise", generate)
+    await main.exercise(ExerciseIn(
+        topic="word order", level=level, type=kind, practice_start=start,
+    ), user=None, db=object())
+    assert (generate.await_args.kwargs["level"], generate.await_args.kwargs["ex_type"]) == (level, kind)
 
 
 @pytest.mark.parametrize("verified", [False, True])

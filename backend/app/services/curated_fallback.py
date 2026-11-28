@@ -1,4 +1,4 @@
-"""Small, authored safety net after AI candidates fail validation.
+"""Authored practice starters and fallback exercises.
 
 These are practice items, not CEFR certification. The returned level belongs to the
 actual item: a B2 safety-net question must never be scored as the requested C1.
@@ -55,8 +55,12 @@ BANK: tuple[Item, ...] = (
 # Independent prompts in the same topic and band keep repeated fallback reads useful.
 _PRACTICE_VARIANTS = (
     Item("articles", "A1", "I saw ___ elephant at the zoo.", "an", ("a", "each", "many")),
+    Item("articles", "A2", "There is ___ apple on the table.", "an", ("a", "many", "these")),
+    Item("articles", "A2", "You brought a bag and a hat. Where is ___ hat you brought?", "the", ("an", "many", "these")),
     Item("articles", "B2", "Complete the fixed expression: What she said was beside ___ point.", "the", ("a", "an", "every")),
     Item("prepositions", "A1", "Meet me ___ noon.", "at", ("on", "into", "of")),
+    Item("prepositions", "A2", "The shop opens ___ nine o'clock.", "at", ("on", "of", "into")),
+    Item("prepositions", "A2", "We always have lunch ___ Sunday.", "on", ("at", "in", "into")),
     Item("prepositions", "B2", "Complete the standard verb pattern: They insisted ___ paying the full amount.", "on", ("at", "in", "with")),
     Item("conditionals", "A2", "Use the first conditional: If we miss the bus, we ___ the train.", "will take", ("would took", "taking", "has taken")),
     Item("conditionals", "B2", "Use an unreal past result: If I had packed earlier, I ___ my keys.", "would not have forgotten", ("will not forget", "did not forgot", "have not forgot")),
@@ -74,6 +78,9 @@ _PRACTICE_VARIANTS = (
     Item("comparatives & superlatives", "B2", "The longer you wait, ___ it becomes.", "the more expensive", ("more expensiver", "the most expensive", "most expensive")),
     Item("word order", "A1", "Choose the usual statement order: ___", "Tom reads books.", ("Reads Tom books.", "Tom books reads.", "Books reads Tom.")),
     Item("word order", "A2", "Choose the usual question order: ___", "When does the bus leave?", ("When the bus does leave?", "When does leave the bus?", "When the bus leave does?")),
+    Item("word order", "A2", "___ tennis on Sundays?", "Does your sister play", ("Does play your sister", "Does your sister plays", "Plays your sister")),
+    Item("word order", "A2", "___ lunch at home?", "Do they have", ("Do they has", "Do have they", "Does they have")),
+    Item("word order", "A2", "Where ___ after school?", "do you go", ("you do go", "do go you", "you go do")),
     Item("word order", "B1", "Complete the indirect question: Do you know ___?", "what time the shop closes", ("what time does the shop close", "what time closes the shop", "what the shop time closes")),
     Item("punctuation", "A2", "Add the usual punctuation to a direct question: ___", "Where is the station?", ("Where is the station.", "Where is the station,", "Where is the station:")),
     Item("punctuation", "B2", "Use a semicolon to join independent clauses: ___", "The train was late; we waited.", ("The train was late, we waited.", "The train; was late we waited.", "The train was; late we waited.")),
@@ -85,8 +92,8 @@ _ASSESSMENT_BUILDS = {
         ("Ты живёшь здесь?", "Ask if this is the other person's home.", "Do you live here?"),
     ),
     ("word order", "A2"): (
-        ("Ты всегда проверяешь журналы?", "Ask whether someone looks at the system records every time.",
-         "Do you always check the logs?"),
+        ("Ты завтракаешь дома?", "Ask whether someone has breakfast at home.",
+         "Do you have breakfast at home?"),
         ("Напишите нейтральный вопрос. Когда уходит поезд?", "Ask for the time of the train's departure.",
          "When does the train leave?"),
     ),
@@ -202,3 +209,17 @@ def build_fallback(
     SystemRandom().shuffle(options)
     return _card("multiple-choice", topic, item.level, {"answer": item.answer, "text": item.text},
                  text=item.text, options=options)
+
+
+def build_practice_starter(
+    topic: str | None, level: str | None, kind: str | None, practice_index: int | None,
+    *, lang: str | None = None,
+) -> dict[str, Any] | None:
+    """Return a reviewed beginner card only when the requested band and format are available."""
+    band = (level or "").strip().upper()
+    if not topic or not kind or band not in {"A1", "A2"}:
+        return None
+    card = build_fallback(topic, band, practice_index, exact_type=kind, lang=lang)
+    if card is not None:
+        card["evidence_kind"] = "topic"
+    return card

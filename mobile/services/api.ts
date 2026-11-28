@@ -259,6 +259,7 @@ export function getExercise(params?: {
   context?: string;
   mistakes?: string[];
   practice_index?: number;
+  practice_start?: boolean;
   assessment?: boolean;
   learning_session_id?: string;
   learning_item?: number;
