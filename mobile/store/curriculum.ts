@@ -155,16 +155,19 @@ export const RULE_CARDS: Record<string, RuleCard> = {
     rule: {
       ru:
         "В английском утверждении порядок жёсткий: Подлежащее → Глагол → Дополнение (SVO). " +
+        "В вопросе с do/does: Do/Does → подлежащее → глагол без -s. " +
         "Наречия частоты (always, usually, never) стоят перед смысловым глаголом, но после be. " +
         "Место обычно идёт раньше времени: «где» → «когда».",
       en:
         "English statements keep a fixed order: Subject → Verb → Object (SVO). " +
+        "In a question with do/does: Do/Does → subject → base verb. " +
         "Frequency adverbs (always, usually, never) go before the main verb but after 'be'. " +
         "Place usually comes before time: where → when.",
     },
     examples: [
-      { en: "I deploy the release on Fridays.", ru: "Я выкатываю релиз по пятницам. (S → V → O)" },
-      { en: "She always tests her code.", ru: "Она всегда тестирует свой код. (always перед глаголом)" },
+      { en: "I play tennis on Fridays.", ru: "Я играю в теннис по пятницам. (S → V → O)" },
+      { en: "Does she play tennis?", ru: "Она играет в теннис? (Does → she → play)" },
+      { en: "She always walks to school.", ru: "Она всегда ходит в школу пешком. (always перед глаголом)" },
       { en: "He is never late.", ru: "Он никогда не опаздывает. (после be)" },
     ],
   },
@@ -180,25 +183,25 @@ export const RULE_CARDS: Record<string, RuleCard> = {
         "Place: 'at' a point (at the door), 'on' a surface (on the table), 'in' an enclosed space (in the room).",
     },
     examples: [
-      { en: "The standup is at 10 am on Monday.", ru: "Стендап в 10 утра в понедельник." },
+      { en: "The lesson is at 10 am on Monday.", ru: "Урок в 10 утра в понедельник." },
       { en: "I started this job in 2024.", ru: "Я начал эту работу в 2024 году." },
-      { en: "The sticker is on the laptop, the laptop is in the bag.", ru: "Стикер на ноутбуке, ноутбук в сумке." },
+      { en: "The book is on the table. The keys are in the bag.", ru: "Книга на столе. Ключи в сумке." },
     ],
   },
   articles: {
     rule: {
       ru:
         "a/an — «один из многих», первое упоминание (an — перед гласным ЗВУКОМ: an hour, но a university). " +
-        "the — конкретный, уже известный или единственный (the sun, the CEO). " +
+        "the — конкретный, уже известный или единственный (the door, the sun). " +
         "Без артикля — обобщения во множественном числе и неисчисляемые (I like music).",
       en:
         "'a/an' = one of many, first mention ('an' before a vowel SOUND: an hour, but a university). " +
-        "'the' = specific, already known, or unique (the sun, the CEO). " +
+        "'the' = specific, already known, or unique (the door, the sun). " +
         "No article for general plurals and uncountables (I like music).",
     },
     examples: [
-      { en: "We found a bug. The bug was in the login form.", ru: "Мы нашли баг (какой-то). Этот баг был в форме входа (уже известный)." },
-      { en: "She is an engineer at a startup.", ru: "Она инженер в стартапе." },
+      { en: "We saw a dog. The dog was small.", ru: "Мы увидели собаку (какую-то). Эта собака была маленькой (уже известная)." },
+      { en: "She has an umbrella.", ru: "У неё есть зонт." },
       { en: "Advice is free; the advice you gave me was great.", ru: "Советы (вообще) бесплатны; тот твой совет был отличным." },
     ],
   },
@@ -214,7 +217,7 @@ export const RULE_CARDS: Record<string, RuleCard> = {
         "'accurate' means precise.",
     },
     examples: [
-      { en: "We made a decision to migrate.", ru: "Мы приняли решение мигрировать. (make a decision)" },
+      { en: "We made a decision to stay.", ru: "Мы решили остаться. (make a decision)" },
       { en: "Can you give me some advice?", ru: "Дашь пару советов? (advice — без -s)" },
       { en: "The estimate turned out to be accurate.", ru: "Оценка оказалась точной. (accurate ≠ аккуратный)" },
     ],
@@ -233,7 +236,7 @@ export const RULE_CARDS: Record<string, RuleCard> = {
     examples: [
       { en: "This laptop is faster than mine.", ru: "Этот ноутбук быстрее моего." },
       { en: "It was the most useful meeting this week.", ru: "Это была самая полезная встреча за неделю." },
-      { en: "The new build is better, not worse.", ru: "Новый билд лучше, а не хуже." },
+      { en: "This seat is better than mine.", ru: "Это место лучше моего." },
     ],
   },
   "modal verbs": {
@@ -249,8 +252,8 @@ export const RULE_CARDS: Record<string, RuleCard> = {
     },
     examples: [
       { en: "You should rest before the interview.", ru: "Тебе стоит отдохнуть перед собеседованием." },
-      { en: "She can review the PR today.", ru: "Она может посмотреть PR сегодня. (can + review, без to)" },
-      { en: "We must ship it by Friday.", ru: "Мы обязаны выкатить это к пятнице." },
+      { en: "She can help us today.", ru: "Она может помочь нам сегодня. (can + help, без to)" },
+      { en: "We must leave by eight.", ru: "Мы должны выйти к восьми." },
     ],
   },
   "verb sequence (tense agreement)": {
