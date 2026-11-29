@@ -16,6 +16,7 @@ export type LearningSessionReceipt = { session: LearningSession; dojo: DojoSnaps
 type Pending = { clientId: string; id?: string; createdAt: number };
 const pendingQueues = new Map<string, Promise<unknown>>();
 const recovery = new Map<AccountScope, Promise<LearningSessionReceipt[]>>();
+const liveClientIds = new WeakMap<AccountScope, Set<string>>();
 const validOwner = (scope: AccountScope) => !!scope.owner && scope.owner !== "guest" && isCurrentAccountScope(scope);
 const pendingKey = (scope: AccountScope) => `relo_dojo/learning-sessions/v1/${encodeURIComponent(scope.owner!)}`;
 
@@ -83,6 +84,7 @@ export function recoverLearningSessions(scope: AccountScope): Promise<LearningSe
     const receipts: LearningSessionReceipt[] = [];
     for (const pending of list) {
       if (!validOwner(scope)) break;
+      if (liveClientIds.get(scope)?.has(pending.clientId)) continue;
       try {
         const session = pending.id ? await getLearningSession(pending.id) : await startLearningSession(pending.clientId);
         if (!validOwner(scope)) break;
@@ -97,8 +99,7 @@ export function recoverLearningSessions(scope: AccountScope): Promise<LearningSe
           receipts.push(receipt);
           await forgetPending(scope, pending.clientId);
         } else {
-          // Home is outside the presented lesson. Release a partial abandoned session so normal
-          // enter/exit navigation cannot consume every open-session slot for the next 24 hours.
+          // Release an orphaned partial session so navigation cannot consume every open slot.
           const released = await abandonLearningSession(session.id);
           if (!validOwner(scope)) break;
           if (released.completed || released.graded_count < released.item_count) await forgetPending(scope, pending.clientId);
@@ -155,19 +156,31 @@ export function createLearningSessionTracker(scope: AccountScope, signedIn: bool
   async function start(): Promise<LearningSession | null> {
     if (!owns() || !eligible) return null;
     if (!started) started = (async () => {
+      // A topic preview can start on Home while Home is recovering orphaned sessions.
+      const live = liveClientIds.get(scope) ?? new Set<string>();
+      liveClientIds.set(scope, live);
+      live.add(pending.clientId);
+      let isLive = false;
       try {
         await savePending(scope, pending);
-        if (!owns()) return null;
+        if (!owns()) {
+          await forgetPending(scope, pending.clientId);
+          return null;
+        }
         const result = await startLearningSession(pending.clientId);
         if (!validOwner(scope)) return null;
         session = result;
         pending.id = result.id;
         await savePending(scope, pending);
         if (disposed) { await releaseOpenSession(result.id); return null; }
+        if (!owns()) return null;
+        isLive = true;
         return result;
       } catch (error) {
         if (error instanceof ApiError && error.status === 404) await forgetPending(scope, pending.clientId);
         return null; // Guest/old backend/offline practice keeps its ordinary learning path.
+      } finally {
+        if (!isLive) live.delete(pending.clientId);
       }
     })();
     return started;
@@ -232,7 +245,10 @@ export function createLearningSessionTracker(scope: AccountScope, signedIn: bool
     hasBoundSession(): boolean { return owns() && eligible && session !== null; },
     dispose(): Promise<void> {
       disposed = true;
-      return session && graded.size < session.item_count ? releaseOpenSession(session.id) : Promise.resolve();
+      // During startup, keep recovery out until the pending POST can be released by start().
+      if (!session) return Promise.resolve();
+      const release = graded.size < session.item_count ? releaseOpenSession(session.id) : Promise.resolve();
+      return release.finally(() => { liveClientIds.get(scope)?.delete(pending.clientId); });
     },
     complete(): Promise<LearningSessionReceipt | null> {
       if (!owns() || !eligible || !session || graded.size < session.item_count) return Promise.resolve(null);

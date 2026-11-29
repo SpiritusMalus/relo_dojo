@@ -24,6 +24,7 @@ import { loadMistakes, type Mistake } from "../../store/mistakes";
 import { nextLearningGoal, learningGoalRoute } from "../../store/nextLearningGoal";
 import { learningLoopCopy } from "../../i18n/learningLoopCopy";
 import { recoverLearningSessions } from "../../services/learningSession";
+import { prepareOrdinaryPractice, transferPracticePreparation, type PracticePreparation } from "../../services/practicePreparation";
 import { conversationEnabled } from "../../services/conversation";
 import { track } from "../../services/analytics";
 import ContractsCard from "../../components/ui/ContractsCard";
@@ -53,7 +54,7 @@ export default function HomeScreen() {
   const router = useRouter();
   const t = useTheme();
   const { progress, updateProfile, awardQuestBonus } = useProgress();
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const { leftToday, refresh } = useWallet();
   const { t: tr, lang } = useI18n();
 
@@ -77,6 +78,13 @@ export default function HomeScreen() {
   // Course Presentation step: a tapped path unit opens its rule card first; the drill starts from
   // the card's CTA. Null = closed.
   const [ruleTopic, setRuleTopic] = useState<string | null>(null);
+  const rulePreparation = useRef<PracticePreparation | null>(null);
+  const closeRule = useCallback(() => {
+    rulePreparation.current?.cancel();
+    rulePreparation.current = null;
+    setRuleTopic(null);
+  }, []);
+  useFocusEffect(useCallback(() => closeRule, [closeRule, scope]));
 
   // Trigger: onboarding done → open the one-shot 24h starter offer (no-op if it ever existed).
   // In an effect, not the render body — render must stay side-effect-free.
@@ -322,7 +330,11 @@ export default function HomeScreen() {
           if (node.state === "test") router.navigate("/belt-exam");
           else if ((node.state === "ready" || node.state === "review") && node.topic)
             router.navigate({ pathname: "/checkpoint", params: { topic: node.topic.id } });
-          else if (node.topic) setRuleTopic(node.topic.id);
+          else if (node.topic && rulePreparation.current?.topic !== node.topic.id) {
+            rulePreparation.current?.cancel();
+            rulePreparation.current = prepareOrdinaryPractice(scope, !!token, node.topic.id, progress);
+            setRuleTopic(node.topic.id);
+          }
         }}
       />
       {ruleTopic && (
@@ -330,11 +342,14 @@ export default function HomeScreen() {
           topic={ruleTopic}
           visible
           onTrain={() => {
-            const topic = ruleTopic;
+            const entry = rulePreparation.current;
+            if (!entry || entry.topic !== ruleTopic) return;
+            rulePreparation.current = null;
             setRuleTopic(null);
-            router.navigate({ pathname: "/practice", params: { topic } });
+            const prepared = transferPracticePreparation(entry);
+            router.navigate({ pathname: "/practice", params: { topic: ruleTopic, ...(prepared ? { prepared } : {}) } });
           }}
-          onClose={() => setRuleTopic(null)}
+          onClose={closeRule}
         />
       )}
 

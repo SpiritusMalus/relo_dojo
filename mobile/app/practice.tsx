@@ -7,28 +7,29 @@ import { ApiError, gateKind, postSessionSummary, type Exercise, type ResponseVal
 import { track, trackExerciseAnswered } from "../services/analytics";
 import { createLearningSessionTracker } from "../services/learningSession";
 import { createExerciseQueue, type ExerciseQueue, type FetchParams } from "../services/exerciseQueue";
+import { claimPracticePreparation, selectOrdinaryPracticeParams, type PracticePreparation } from "../services/practicePreparation";
 import ActivationBanner from "../components/ui/ActivationBanner";
 import LimitSheet from "../components/ui/LimitSheet";
 import { beltProgress } from "../store/dojo";
 import ExerciseCard from "../components/ExerciseCard";
 import ResultPanel from "../components/ResultPanel";
-import { useProgress, mergeSteering, DEFAULT_STEERING, type Steering } from "../store/progress";
-import { effectiveSkill, levelToCefr, LISTENING_FORMATS, selectNext, applySteeringAction, type ExerciseDraws, type SwerveAction } from "../store/adaptive";
+import { useProgress, DEFAULT_STEERING, type Steering } from "../store/progress";
+import { effectiveSkill, levelToCefr, LISTENING_FORMATS, applySteeringAction, type ExerciseDraws, type SwerveAction } from "../store/adaptive";
 import SwerveSheet, { type SwerveScope } from "../components/ui/SwerveSheet";
 import RuleSheet from "../components/ui/RuleSheet";
-import { evidenceKindFor, masteryOf, RULE_CARDS } from "../store/curriculum";
+import { masteryOf, RULE_CARDS } from "../store/curriculum";
 import PronunciationCard from "../components/ui/PronunciationCard";
 import { canServePronunciation, voiceFeatureEnabled } from "../services/voice";
 import { useVoiceConsent } from "../store/voiceConsent";
 import { useExerciseCheck } from "../store/useExerciseCheck";
 import { useExerciseQueueLifetime } from "../store/useExerciseQueueLifetime";
 import { useAccountScope } from "../store/useAccountScope";
-import { isCurrentAccountScope } from "../store/accountScope";
+import { isCurrentAccountScope, type AccountScope } from "../store/accountScope";
 import { useI18n } from "../store/i18n";
-import { loadMistakes, mistakeHintsForTopic, type Mistake } from "../store/mistakes";
+import { loadMistakes, type Mistake } from "../store/mistakes";
 import { loadingMessageFor } from "../i18n/loading";
 import { RU_TOPIC_LABELS } from "../i18n/strings";
-import { buildContext, TOPIC_LABELS } from "../store/onboarding";
+import { TOPIC_LABELS } from "../store/onboarding";
 import { useTheme } from "../theme/theme";
 import Button from "../components/ui/Button";
 import Icon from "../components/ui/Icon";
@@ -48,12 +49,41 @@ import { recordLessonFinished } from "../store/registerWall";
 import { recordJourneySession, loadJourney, stageFromGoals, STAGE_GOAL } from "../store/journey";
 
 const SESSION_LEN = 10;
-const STARTER_TOPICS = new Set(["word order", "articles", "prepositions"]);
 
 type PreparedExercise = { after: Exercise; draws: ExerciseDraws; params: FetchParams };
+type PracticeRouteProps = { scope: AccountScope; routeTopic?: string };
 
-export default function PracticeScreen() {
+export default function PracticeRoute() {
   const scope = useAccountScope();
+  const params = useLocalSearchParams<{ topic?: string; prepared?: string }>();
+  const routeTopic = typeof params.topic === "string" ? params.topic : undefined;
+  const ticket = typeof params.prepared === "string" ? params.prepared : undefined;
+  if (!ticket || !routeTopic) return <PracticeScreen key={scope.epoch} scope={scope} routeTopic={routeTopic} />;
+  return <PreparedPracticeRoute key={JSON.stringify([scope.epoch, routeTopic, ticket])}
+    scope={scope} routeTopic={routeTopic} ticket={ticket} />;
+}
+
+function PreparedPracticeRoute({ scope, routeTopic, ticket }: {
+  scope: AccountScope; routeTopic: string; ticket: string;
+}) {
+  const claimed = useRef<PracticePreparation | null | undefined>(undefined);
+  const mounted = useRef(false);
+  const [preparation, setPreparation] = useState<PracticePreparation | null>();
+  useEffect(() => {
+    mounted.current = true;
+    if (claimed.current === undefined) claimed.current = claimPracticePreparation(ticket, scope, routeTopic);
+    setPreparation(claimed.current);
+    return () => {
+      mounted.current = false;
+      // A claimed request belongs to this route, even if the card has not mounted yet.
+      void Promise.resolve().then(() => { if (!mounted.current) claimed.current?.cancel(); });
+    };
+  }, [scope, routeTopic, ticket]);
+  if (preparation === undefined) return null;
+  return <PracticeScreen scope={scope} routeTopic={routeTopic} preparation={preparation ?? undefined} />;
+}
+
+function PracticeScreen({ scope, routeTopic, preparation }: PracticeRouteProps & { preparation?: PracticePreparation }) {
   const t = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -68,7 +98,7 @@ export default function PracticeScreen() {
   const room = useDojoRoom();
   const trackerRef = useRef<{ scope: typeof scope; tracker: ReturnType<typeof createLearningSessionTracker> } | null>(null);
   if (!trackerRef.current || trackerRef.current.scope !== scope) {
-    trackerRef.current = { scope, tracker: createLearningSessionTracker(scope, !!token) };
+    trackerRef.current = { scope, tracker: preparation?.tracker ?? createLearningSessionTracker(scope, !!token) };
   }
   const sessionTracker = trackerRef.current.tracker;
   const mountedTracker = useRef<typeof sessionTracker | null>(sessionTracker);
@@ -77,16 +107,16 @@ export default function PracticeScreen() {
     return () => {
       mountedTracker.current = null;
       // Match the queue's lifetime guard while allowing React's immediate effect replay.
-      void Promise.resolve().then(() => { if (mountedTracker.current !== sessionTracker) void sessionTracker.dispose(); });
+      if (!preparation) {
+        void Promise.resolve().then(() => { if (mountedTracker.current !== sessionTracker) void sessionTracker.dispose(); });
+      }
     };
-  }, [sessionTracker]);
+  }, [sessionTracker, preparation]);
   // Stage 2 Progress Agent: every answer of this session, pushed once at the summary screen.
   const sessionAnswersRef = useRef<SessionAnswer[]>([]);
   const summarySentRef = useRef(false);
   const { result, checking, submissionLocked, error: checkError, checkErrorKey, explainError, levelUp, explained, explainLoading, check, doExplain, reset, beginAttempt, markHintUsed } =
     useExerciseCheck();
-  const params = useLocalSearchParams<{ topic?: string }>();
-  const routeTopic = typeof params.topic === "string" ? params.topic : undefined;
   const routeTopicRef = useRef(routeTopic);
   routeTopicRef.current = routeTopic;
   // A mid-session topic swerve outranks the route's drilled topic: selectNext lets forcedTopic win
@@ -123,28 +153,20 @@ export default function PracticeScreen() {
   // progress.steering). Merged on top of it per fetch so a session nudge layers over the saved one.
   const sessionSteeringRef = useRef<Steering | null>(null);
   const firstCardPending = useRef(true);
+  const firstPreparation = useRef(preparation);
   const selectionRevision = useRef(0);
   const prepared = useRef<PreparedExercise | null>(null);
-  const selectParams = useCallback((draws?: ExerciseDraws, after?: Exercise): FetchParams => {
-    const progress = progressRef.current;
-    const steering = mergeSteering(progress.steering, sessionSteeringRef.current ?? DEFAULT_STEERING);
-    const { topic, cefr, type } = selectNext(progress, forcedTopicRef.current, steering, undefined, draws);
-    const beginner = cefr === "A1" || cefr === "A2";
-    const useStarterFormat = beginner && firstCardPending.current
-      && STARTER_TOPICS.has(topic) && Object.keys(steering.formatPrefs).length === 0;
-    // The server's authored bank uses the attempt index to rotate examples. Here the live card's
-    // answer has not yet updated that index.
-    const pendingAttempt = after?.topic === topic && evidenceKindFor(after.type, after.evidence_kind) === "topic" ? 1 : 0;
-    return {
-      topic,
-      level: cefr,
-      type: useStarterFormat ? "multiple-choice" : type,
-      practice_index: (progress.topics[topic]?.attempts ?? 0) + pendingAttempt,
-      ...(beginner ? { practice_start: firstCardPending.current } : {}),
-      context: buildContext(progress.profile, undefined, journeyGoalRef.current),
-      mistakes: mistakeHintsForTopic(mistakesRef.current, topic),
-    };
-  }, []);
+  const selectParams = useCallback((draws?: ExerciseDraws, after?: Exercise): FetchParams =>
+    selectOrdinaryPracticeParams({
+      progress: progressRef.current,
+      topic: forcedTopicRef.current,
+      steering: sessionSteeringRef.current,
+      mistakes: mistakesRef.current,
+      journeyGoal: journeyGoalRef.current,
+      first: firstCardPending.current,
+      draws,
+      after,
+    }), []);
   const queueRef = useRef<ExerciseQueue | null>(null);
   const queueScopeRef = useRef(scope);
   if (queueRef.current === null || queueScopeRef.current !== scope) {
@@ -211,10 +233,20 @@ export default function PracticeScreen() {
     setExercise(null);
     try {
       // Refresh the local miss list so freshly-refilled cards can target the latest weak points.
-      const list = await loadMistakes(scope);
+      const initial = firstPreparation.current;
+      firstPreparation.current = undefined;
+      const [list, warmed] = await Promise.all([loadMistakes(scope), initial?.result]);
       if (!current()) return;
       mistakesRef.current = list;
-      const next = await queue.next();
+      let next: Exercise | undefined;
+      if (initial && warmed) {
+        journeyGoalRef.current ??= warmed.journeyGoal;
+        const selected = selectParams(initial.draws);
+        const { params } = warmed;
+        if (selected.topic === params.topic && selected.level === params.level && selected.type === params.type
+          && selected.practice_index === params.practice_index) next = warmed.exercise;
+      }
+      if (!next) next = await queue.next();
       if (!current()) return;
       firstCardPending.current = false;
       setExercise(next);
