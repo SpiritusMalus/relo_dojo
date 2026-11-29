@@ -165,7 +165,9 @@ test("cold foreground recovery uses the server count, never a local count, and s
   const tracker = createLearningSessionTracker(scope, true);
   await tracker.fetch(params); // Persisted descriptor, no completed lesson locally.
   server.graded_count = 10; // Last grade reached the API before an interrupted UI.
-  const receipts = await recoverLearningSessions(scope);
+  setAuthToken(null);
+  setAuthToken(member("a"));
+  const receipts = await recoverLearningSessions(captureAccountScope());
   expect(receipts).toHaveLength(1);
   expect(receipts[0].session.completed).toBe(true);
   const keys = await AsyncStorage.getAllKeys();
@@ -178,14 +180,25 @@ test("cold foreground recovery uses the server count, never a local count, and s
   expect(jest.mocked(request).mock.calls).toHaveLength(calls);
 });
 
-test("foreground recovery abandons a partial lesson instead of completing its local count", async () => {
+test("Home recovery skips a live preview and recovers it after an uncertain release", async () => {
   const scope = captureAccountScope();
   const tracker = createLearningSessionTracker(scope, true);
   await tracker.fetch(params);
-  server.graded_count = 9;
+  expect(jest.mocked(getExercise).mock.calls[0][0]?.learning_item).toBe(0);
   expect(await recoverLearningSessions(scope)).toEqual([]);
-  expect(jest.mocked(request).mock.calls.some(([path]) => path.endsWith("/complete"))).toBe(false);
-  expect(jest.mocked(request).mock.calls.some(([path]) => path.endsWith("/abandon"))).toBe(true);
+  expect(request).toHaveBeenCalledTimes(1);
+
+  server.graded_count = 9;
+  jest.mocked(request).mockRejectedValueOnce(new Error("Abandon response lost"));
+  await tracker.dispose();
+  expect(await recoverLearningSessions(scope)).toEqual([]);
+  expect(jest.mocked(request).mock.calls.map(([path, , method]) => [method, path])).toEqual([
+    ["POST", "/dojo/sessions"],
+    ["POST", "/dojo/sessions/server-session/abandon"],
+    ["GET", "/dojo/sessions/server-session"],
+    ["POST", "/dojo/sessions/server-session/abandon"],
+  ]);
+  expect(await AsyncStorage.getItem("relo_dojo/learning-sessions/v1/user%3Aa")).toBe("[]");
 });
 
 test("repeated entry/exit releases each partial session before the next lesson", async () => {
@@ -241,16 +254,34 @@ test("a delayed A start cannot request an exercise or create evidence with B's b
   expect(await tracker.complete()).toBeNull();
 });
 
-test("leaving during session startup cannot launch paid exercise generation later", async () => {
+test("a closed preview releases a session returned after startup without generating an exercise", async () => {
   const start = deferred<LearningSession>();
   jest.mocked(request).mockImplementationOnce(() => start.promise as Promise<any>);
-  const tracker = createLearningSessionTracker(captureAccountScope(), true);
+  const scope = captureAccountScope();
+  const tracker = createLearningSessionTracker(scope, true);
   const old = tracker.fetch(params);
   for (let i = 0; i < 30 && !jest.mocked(request).mock.calls.length; i++) await Promise.resolve();
-  tracker.dispose();
+  await tracker.dispose();
+  expect(await recoverLearningSessions(scope)).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(1);
   start.resolve(server);
   await expect(old).rejects.toMatchObject({ code: "queue_disposed" });
   expect(getExercise).not.toHaveBeenCalled();
+  expect(request).toHaveBeenLastCalledWith("/dojo/sessions/server-session/abandon", {}, "POST", 8000);
+  expect(await AsyncStorage.getItem("relo_dojo/learning-sessions/v1/user%3Aa")).toBe("[]");
+});
+
+test("recovery can retry an uncertain startup using the same client ID", async () => {
+  jest.mocked(request).mockRejectedValueOnce(new Error("Start response lost"));
+  const scope = captureAccountScope();
+  const tracker = createLearningSessionTracker(scope, true);
+  await tracker.fetch(params);
+  expect(getExercise).toHaveBeenCalledWith(params);
+
+  expect(await recoverLearningSessions(scope)).toEqual([]);
+  const [firstStart, retry, abandon] = jest.mocked(request).mock.calls;
+  expect(retry).toEqual(firstStart);
+  expect(abandon[0]).toBe("/dojo/sessions/server-session/abandon");
 });
 
 test("aborting a fetch during session startup cannot launch stale exercise generation later", async () => {

@@ -4,6 +4,8 @@ import type { ExerciseProps } from "../../components/types";
 import Button from "../../components/ui/Button";
 import type { Exercise } from "../../services/api";
 import type { FetchParams } from "../../services/exerciseQueue";
+import type { PracticePreparation } from "../../services/practicePreparation";
+import { captureAccountScope } from "../../store/accountScope";
 import type { Mistake } from "../../store/mistakes";
 import { DEFAULT_PROGRESS, type Progress } from "../../store/progress";
 import { ThemeProvider } from "../../theme/theme";
@@ -14,12 +16,14 @@ const mockFollowing = jest.fn<void, [Exercise, FetchParams, AbortSignal?]>();
 const mockRecordGraded = jest.fn();
 const mockLoadMistakes = jest.fn<Promise<Mistake[]>, []>();
 const mockCheck = jest.fn();
+const mockClaim = jest.fn<PracticePreparation | null, []>();
 let mockProgress: Progress;
 let mockTopic: string;
+let mockTicket: string | undefined;
 let mockCard: ExerciseProps;
 
 jest.mock("expo-router", () => ({
-  useLocalSearchParams: () => ({ topic: mockTopic }),
+  useLocalSearchParams: () => ({ topic: mockTopic, prepared: mockTicket }),
   useRouter: () => ({ back: jest.fn(), navigate: jest.fn(), replace: jest.fn() }),
 }));
 jest.mock("react-native-safe-area-context", () => ({
@@ -54,6 +58,10 @@ jest.mock("../../services/learningSession", () => ({
     },
     recordGraded: mockRecordGraded, dispose: jest.fn(),
   }),
+}));
+jest.mock("../../services/practicePreparation", () => ({
+  ...jest.requireActual("../../services/practicePreparation"),
+  claimPracticePreparation: () => mockClaim(),
 }));
 jest.mock("../../services/analytics", () => ({ track: jest.fn(), trackExerciseAnswered: jest.fn() }));
 jest.mock("../../store/useExerciseCheck", () => {
@@ -94,7 +102,9 @@ beforeEach(() => {
   mockFetch.mockReset();
   mockLoadMistakes.mockReset();
   mockCheck.mockReset();
+  mockClaim.mockReset();
   mockTopic = "word order";
+  mockTicket = undefined;
   mockProgress = DEFAULT_PROGRESS;
   mockLoadMistakes.mockResolvedValue([]);
   mockFetch.mockImplementation(async (params) => card(params, mockFetch.mock.calls.length));
@@ -113,6 +123,56 @@ async function answer() {
   act(() => mockCard.onChange("first", "first"));
   await act(async () => { await button("action.check").props.onPress(); });
 }
+
+it("waits for the already requested first card and grades it on the same tracker", async () => {
+  const params: FetchParams = { topic: mockTopic, level: "A2", type: "multiple-choice", practice_index: 0, context: "" };
+  const first = card(params, 0);
+  let resolveFirst!: (value: Awaited<PracticePreparation["result"]>) => void;
+  const cancel = jest.fn();
+  const tracker = {
+    fetch: jest.fn(),
+    fetchFollowing: jest.fn(async (previous: Exercise, next: FetchParams) => card(next, 1)),
+    recordGraded: jest.fn(), dispose: jest.fn(), hasBoundSession: jest.fn(), complete: jest.fn(),
+  };
+  mockTicket = "ticket";
+  mockClaim.mockReturnValue({
+    scope: captureAccountScope(), topic: mockTopic, tracker, draws: { topic: 0, format: 0 },
+    result: new Promise((resolve) => { resolveFirst = resolve; }), cancel,
+  });
+  await render();
+  expect(mockClaim).toHaveBeenCalledTimes(1);
+  expect(tracker.fetch).not.toHaveBeenCalled();
+  expect(mockFetch).not.toHaveBeenCalled();
+  await act(async () => { resolveFirst({ exercise: first, params, journeyGoal: null }); });
+  expect(mockCard.exercise).toBe(first);
+  expect(tracker.fetchFollowing).toHaveBeenCalledWith(first, expect.objectContaining({ practice_index: 1 }), expect.anything());
+  await answer();
+  expect(tracker.recordGraded).toHaveBeenCalledWith(first);
+  expect(tracker.fetch).not.toHaveBeenCalled();
+  await act(async () => { screen?.unmount(); });
+  screen = undefined;
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(tracker.dispose).not.toHaveBeenCalled();
+});
+
+it("refreshes the first card on the same tracker if the learner's level changed", async () => {
+  const params: FetchParams = { topic: mockTopic, level: "A2", type: "multiple-choice", practice_index: 0, context: "" };
+  const tracker = {
+    fetch: jest.fn(async (selected: FetchParams) => card(selected, 1)),
+    fetchFollowing: jest.fn(async (previous: Exercise, next: FetchParams) => card(next, 2)),
+    recordGraded: jest.fn(), dispose: jest.fn(), hasBoundSession: jest.fn(), complete: jest.fn(),
+  };
+  mockProgress = { ...DEFAULT_PROGRESS, skill: { [mockTopic]: 2.25 } };
+  mockTicket = "ticket";
+  mockClaim.mockReturnValue({
+    scope: captureAccountScope(), topic: mockTopic, tracker, draws: { topic: 0, format: 0 },
+    result: Promise.resolve({ exercise: card(params, 0), params, journeyGoal: null }), cancel: jest.fn(),
+  });
+  await render();
+  expect(tracker.fetch).toHaveBeenCalledWith(expect.objectContaining({ level: "B1", practice_index: 0 }), expect.anything());
+  expect(mockCard.exercise.level).toBe("B1");
+  expect(mockFetch).not.toHaveBeenCalled();
+});
 
 it("prepares one next card before any answer and reuses it across grading and repeated Next", async () => {
   let resolveNext!: (exercise: Exercise) => void;
